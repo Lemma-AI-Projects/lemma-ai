@@ -2,9 +2,11 @@ import {
   type ReactNode,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from 'react'
+import { startOfDay } from 'date-fns'
 import { CircleCheckBig } from 'lucide-react'
 
 import { BacklogStatusIcon } from '@/components/BacklogStatusIcon'
@@ -22,10 +24,12 @@ import type {
   ConversationToolStage,
 } from '@/features/conversation/types'
 import { CourseOutlineDesignCanvas } from '@/features/coursePlanner/outline/CourseOutlineDesignCanvas'
+import { CourseScheduleDesignCanvas } from '@/features/coursePlanner/schedule/CourseScheduleDesignCanvas'
 import {
   courseOutlineSample,
   courseOutlineSampleTitle,
 } from '@/mock/courseOutlineSample'
+import { getCourseScheduleSampleLoad } from '@/mock/courseScheduleSample'
 
 // [sandbox] 课程工具卡片与 Markdown 样式的静态预览：不连后端，
 // 用样例数据调样式与交互。题目页面另有独立沙盒路由。
@@ -279,7 +283,11 @@ interface StagePreview {
   failed?: boolean
 }
 
-type SandboxView = 'course-tool' | 'course-outline' | 'streamdown-style'
+type SandboxView =
+  | 'course-tool'
+  | 'course-outline'
+  | 'course-schedule'
+  | 'streamdown-style'
 
 const STAGE_PREVIEWS: StagePreview[] = [
   {
@@ -722,6 +730,21 @@ function ReadySandboxShell({
   )
 }
 
+// 「排日程」的方案对比：用知识地图与课表的那份样例课表，日期都从今天算起。
+function CourseScheduleSandbox() {
+  const [today] = useState(() => startOfDay(new Date()))
+  const existingLoad = useMemo(() => getCourseScheduleSampleLoad(today), [today])
+
+  return (
+    <CourseScheduleDesignCanvas
+      title={courseOutlineSampleTitle}
+      outline={courseOutlineSample}
+      today={today}
+      existingLoad={existingLoad}
+    />
+  )
+}
+
 export function ConversationSandboxPage() {
   const [answers, setAnswers] = useState<QuestionnaireAnswers>({})
   const [searchReplayKey, setSearchReplayKey] = useState(0)
@@ -773,6 +796,18 @@ export function ConversationSandboxPage() {
             </button>
             <button
               type="button"
+              aria-pressed={activeView === 'course-schedule'}
+              onClick={() => setActiveView('course-schedule')}
+              className={
+                activeView === 'course-schedule'
+                  ? 'h-8 rounded-full bg-zinc-950 px-3 text-sm font-medium text-white'
+                  : 'h-8 rounded-full px-3 text-sm font-medium text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900'
+              }
+            >
+              日程排期
+            </button>
+            <button
+              type="button"
               aria-pressed={activeView === 'streamdown-style'}
               onClick={() => setActiveView('streamdown-style')}
               className={
@@ -793,6 +828,8 @@ export function ConversationSandboxPage() {
             title={courseOutlineSampleTitle}
             outline={courseOutlineSample}
           />
+        ) : activeView === 'course-schedule' ? (
+          <CourseScheduleSandbox />
         ) : (
           <>
             <section className="flex flex-col gap-3">

@@ -9,12 +9,8 @@ import {
 } from '@/components/ui/popover'
 import { Switch } from '@/components/ui/switch'
 import { ComposerChinButton } from '@/features/home/composer/ComposerChinButton'
-import {
-  COMPOSER_MENU_ROW_CLASS_NAME,
-  COMPOSER_PANEL_CLASS_NAME,
-  COMPOSER_PANEL_LABEL_CLASS_NAME,
-} from '@/features/home/composer/composerMenuStyles'
-import { CourseSchedulePeriodField } from '@/features/home/composer/CourseSchedulePeriodField'
+import { COMPOSER_MENU_ROW_CLASS_NAME } from '@/features/home/composer/composerMenuStyles'
+import { CourseSchedulePlanPanel } from '@/features/home/composer/CourseSchedulePlanPanel'
 import {
   EVERY_WEEKDAY,
   courseScheduleMenuLayoutKey,
@@ -23,7 +19,6 @@ import {
   type CourseSchedule,
   type Weekday,
 } from '@/features/home/composer/courseSchedule'
-import { WeekdayPicker } from '@/features/home/composer/WeekdayPicker'
 import { cn } from '@/lib/utils'
 
 // 展开区的固定宽度 = 展开后的菜单宽度（248px）减去两侧边框和内边距（共 10px）。
@@ -40,7 +35,6 @@ export function CourseScheduleSwitchMenu({
   value: CourseSchedule
 }) {
   const switchId = useId()
-  const weekdaysLabelId = useId()
   // 关掉开关前选过的日子，再打开时恢复；第一次打开默认每天。
   const [remembered, setRemembered] = useState<Weekday[]>(EVERY_WEEKDAY)
   const enabled = isCourseScheduled(value)
@@ -86,24 +80,7 @@ export function CourseScheduleSwitchMenu({
 
           {enabled && (
             <div className={cn(EXPANDED_AREA_WIDTH_CLASS_NAME, 'pt-1')}>
-              <div className={cn(COMPOSER_PANEL_CLASS_NAME, 'space-y-3 px-2 pt-2 pb-2.5')}>
-                <div>
-                  <p id={weekdaysLabelId} className={COMPOSER_PANEL_LABEL_CLASS_NAME}>
-                    学习日
-                  </p>
-                  <WeekdayPicker
-                    appearance="chips"
-                    aria-labelledby={weekdaysLabelId}
-                    value={value.weekdays}
-                    onValueChange={(weekdays) => onValueChange({ ...value, weekdays })}
-                  />
-                </div>
-                <CourseSchedulePeriodField
-                  appearance="chips"
-                  value={value}
-                  onValueChange={onValueChange}
-                />
-              </div>
+              <CourseSchedulePlanPanel value={value} onValueChange={onValueChange} />
             </div>
           )}
         </AnimatedHeight>

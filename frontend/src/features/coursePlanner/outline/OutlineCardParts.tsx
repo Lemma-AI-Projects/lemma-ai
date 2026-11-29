@@ -12,7 +12,7 @@ import type { OutlineKnowledgePoint, OutlinePhase } from './types'
 const actionButtonClassName =
   'h-[33px] rounded-full px-[12.5px] text-[14px] font-normal'
 export const outlineSecondaryButtonClassName = `${actionButtonClassName} border-zinc-300 bg-transparent text-zinc-800 hover:bg-zinc-100 hover:text-zinc-950`
-const primaryButtonClassName = `${actionButtonClassName} bg-zinc-950 text-white hover:bg-zinc-800`
+export const outlinePrimaryButtonClassName = `${actionButtonClassName} bg-zinc-950 text-white hover:bg-zinc-800`
 
 export type OutlineView = 'map' | 'schedule'
 
@@ -42,6 +42,29 @@ const GENERATING_TITLE_PREFIX: Record<Exclude<OutlinePhase, 'ready'>, string> = 
   scheduling: '正在编排课表：',
 }
 
+/**
+ * 卡片标题。进行中时前面有个转圈，`busyLabel` 是读屏读到转圈时说的话。
+ * 「知识地图与课表」和「排日程」的卡片共用。
+ */
+export function OutlineHeading({
+  busyLabel,
+  children,
+}: {
+  busyLabel?: string
+  children: ReactNode
+}) {
+  return (
+    <h3 className="flex items-start gap-2 text-[19.5px] font-semibold leading-7 tracking-tight text-zinc-900">
+      {busyLabel !== undefined ? (
+        <span className="flex h-7 w-5 shrink-0 translate-y-[1px] items-center justify-center">
+          <Spinner aria-label={busyLabel} className="size-[17px] text-zinc-900" />
+        </span>
+      ) : null}
+      <span className="min-w-0">{children}</span>
+    </h3>
+  )
+}
+
 /** 生成中：转圈 + 当前步骤 + 课程名；就绪后与现有「已就绪」卡片的标题一致。 */
 export function OutlineTitle({
   phase,
@@ -51,20 +74,12 @@ export function OutlineTitle({
   title: string
 }) {
   return (
-    <h3 className="flex items-start gap-2 text-[19.5px] font-semibold leading-7 tracking-tight text-zinc-900">
-      {phase !== 'ready' ? (
-        <span className="flex h-7 w-5 shrink-0 translate-y-[1px] items-center justify-center">
-          <Spinner
-            aria-label={GENERATING_TITLE_PREFIX[phase]}
-            className="size-[17px] text-zinc-900"
-          />
-        </span>
-      ) : null}
-      <span className="min-w-0">
-        {phase === 'ready' ? '您的课程已就绪：' : GENERATING_TITLE_PREFIX[phase]}
-        {title}
-      </span>
-    </h3>
+    <OutlineHeading
+      busyLabel={phase !== 'ready' ? GENERATING_TITLE_PREFIX[phase] : undefined}
+    >
+      {phase === 'ready' ? '您的课程已就绪：' : GENERATING_TITLE_PREFIX[phase]}
+      {title}
+    </OutlineHeading>
   )
 }
 
@@ -115,7 +130,7 @@ export function OutlineFooter({
         <Button
           type="button"
           disabled={generating}
-          className={primaryButtonClassName}
+          className={outlinePrimaryButtonClassName}
           onClick={onConfirm}
         >
           确认

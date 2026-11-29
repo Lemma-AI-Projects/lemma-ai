@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import { BookOpen, ChevronDown, CirclePlay } from 'lucide-react'
 
 import { BacklogStatusIcon } from '@/components/BacklogStatusIcon'
@@ -25,7 +25,7 @@ import type {
 const RING_DASH = '1.4 1.74'
 
 /** 细线转圈：ring-thin 的编排中样子，也是 book / play 编排完之前的占位。 */
-function ThinSpinner() {
+export function ThinSpinner() {
   return (
     <svg
       width="12"
@@ -48,7 +48,8 @@ function ThinSpinner() {
   )
 }
 
-function LessonMarker({
+/** 课标题前的小图标，一个图标就是一节课。「排日程」的卡片里也用它表示一节课。 */
+export function LessonMarker({
   style,
   generating,
 }: {
@@ -149,6 +150,7 @@ function LessonBlock({
   index,
   marker,
   generating,
+  aside,
   highlightedPointIds,
   onLessonFocus,
 }: {
@@ -157,6 +159,8 @@ function LessonBlock({
   marker: LessonMarkerStyle
   /** 这节课正在编排。 */
   generating: boolean
+  /** 标题右边的补充内容，和标题在同一行。 */
+  aside?: ReactNode
   highlightedPointIds?: ReadonlySet<string> | null
   onLessonFocus?: (lessonId: string | null) => void
 }) {
@@ -169,10 +173,13 @@ function LessonBlock({
     >
       <LessonMarker style={marker} generating={generating} />
       <div className="min-w-0 flex-1">
-        <p className="text-[14.5px] leading-5 text-zinc-700">
-          <span className="sr-only">第 {lesson.number} 课 </span>
-          {lesson.title}
-        </p>
+        <div className="flex items-start justify-between gap-3">
+          <p className="min-w-0 text-[14.5px] leading-5 text-zinc-700">
+            <span className="sr-only">第 {lesson.number} 课 </span>
+            {lesson.title}
+          </p>
+          {aside}
+        </div>
         <ul className="mt-1.5 flex flex-wrap gap-1.5">
           {lesson.knowledgePointIds.map((pointId) => {
             const point = index.pointById.get(pointId)
@@ -197,10 +204,12 @@ function UnitRow({
   lessons,
   index,
   expanded,
-  generating,
-  activeLessonId,
+  locked,
+  generatingLessonId,
   lessonMarker,
   highlightedPointIds,
+  lessonAside,
+  unitAside,
   onToggle,
   onLessonFocus,
 }: {
@@ -209,10 +218,14 @@ function UnitRow({
   lessons: OutlineLesson[]
   index: OutlineIndex
   expanded: boolean
-  generating: boolean
-  activeLessonId: string | undefined
+  /** 课表正在生成或正在被处理，不能收展。 */
+  locked: boolean
+  /** 正在编排的那节课。 */
+  generatingLessonId: string | undefined
   lessonMarker: LessonMarkerStyle
   highlightedPointIds?: ReadonlySet<string> | null
+  lessonAside?: (lesson: OutlineLesson) => ReactNode
+  unitAside?: (unit: OutlineUnit, state: { expanded: boolean }) => ReactNode
   onToggle: () => void
   onLessonFocus?: (lessonId: string | null) => void
 }) {
@@ -220,7 +233,7 @@ function UnitRow({
     <Reveal>
       <button
         type="button"
-        disabled={generating}
+        disabled={locked}
         aria-expanded={expanded}
         onClick={onToggle}
         className="group/unit flex min-h-9 w-full items-start gap-2 rounded-md py-2 text-left text-[15.5px] text-zinc-600 outline-none focus-visible:ring-2 focus-visible:ring-zinc-300"
@@ -231,12 +244,13 @@ function UnitRow({
         <span className="min-w-0 flex-1 whitespace-normal break-words leading-5">
           {unit.title}
         </span>
+        {unitAside?.(unit, { expanded })}
         <ChevronDown
           aria-hidden
           className={cn(
             'mt-0.5 size-4 shrink-0 text-zinc-300 transition-[transform,opacity,color] duration-200 group-hover/unit:text-zinc-500',
             !expanded && '-rotate-90',
-            generating && 'opacity-0'
+            locked && 'opacity-0'
           )}
         />
       </button>
@@ -256,7 +270,8 @@ function UnitRow({
                   lesson={lesson}
                   index={index}
                   marker={lessonMarker}
-                  generating={lesson.id === activeLessonId}
+                  generating={lesson.id === generatingLessonId}
+                  aside={lessonAside?.(lesson)}
                   highlightedPointIds={highlightedPointIds}
                   onLessonFocus={onLessonFocus}
                 />
@@ -319,8 +334,11 @@ export function CourseOutlineTree({
   index,
   revealedLessonCount,
   generating = false,
+  busyLessonId,
   lessonMarker = 'ring',
   highlightedPointIds,
+  lessonAside,
+  unitAside,
   onLessonFocus,
   className,
 }: {
@@ -329,9 +347,18 @@ export function CourseOutlineTree({
   /** 生成中已浮现的课数（按课表顺序），最后一节正在编排；省略即全部展示。 */
   revealedLessonCount?: number
   generating?: boolean
+  /**
+   * 课表已经排完、正在逐节被处理（比如逐节排日子）时，处理到的那节课。
+   * 它所在的单元展开、其余收起，课表不能收展；所有的课都照常显示。
+   */
+  busyLessonId?: string
   lessonMarker?: LessonMarkerStyle
   /** 与知识地图联动时，给课下的知识点胶囊加高亮。 */
   highlightedPointIds?: ReadonlySet<string> | null
+  /** 每节课标题右边的补充内容（比如这节课排在哪天）。 */
+  lessonAside?: (lesson: OutlineLesson) => ReactNode
+  /** 每个单元标题右边、箭头左边的补充内容。 */
+  unitAside?: (unit: OutlineUnit, state: { expanded: boolean }) => ReactNode
   onLessonFocus?: (lessonId: string | null) => void
   className?: string
 }) {
@@ -363,19 +390,26 @@ export function CourseOutlineTree({
     revealedLessonCount,
     generating
   )
+  // 生成中、或者正在逐节处理时，展开哪个单元由进度决定，用户不能收展。
+  const locked = generating || busyLessonId !== undefined
+  const focusedUnitId = generating
+    ? activeUnitId
+    : busyLessonId !== undefined
+      ? index.lessonById.get(busyLessonId)?.unit.id
+      : undefined
 
   return (
     <div className={cn('flex flex-col', className)}>
       {sections.map(({ chapter, units }, sectionIndex) => {
         if (units.length === 0) return null
-        const collapsed = !generating && collapsedChapterIds.has(chapter.id)
+        const collapsed = !locked && collapsedChapterIds.has(chapter.id)
 
         return (
           <Reveal key={chapter.id}>
             <section className={sectionIndex > 0 ? 'pt-2' : undefined}>
               <button
                 type="button"
-                disabled={generating}
+                disabled={locked}
                 aria-expanded={!collapsed}
                 onClick={() => toggle(setCollapsedChapterIds, chapter.id)}
                 className="group/chapter flex min-h-9 w-full items-start gap-2 rounded-md py-2 text-left text-[16.5px] font-medium text-zinc-800 outline-none focus-visible:ring-2 focus-visible:ring-zinc-300"
@@ -391,7 +425,7 @@ export function CourseOutlineTree({
                   className={cn(
                     'mt-0.5 size-4 shrink-0 text-zinc-300 transition-[transform,opacity,color] duration-200 group-hover/chapter:text-zinc-500',
                     collapsed && '-rotate-90',
-                    generating && 'opacity-0'
+                    locked && 'opacity-0'
                   )}
                 />
               </button>
@@ -409,14 +443,16 @@ export function CourseOutlineTree({
                       lessons={lessons}
                       index={index}
                       expanded={
-                        generating
-                          ? unit.id === activeUnitId
+                        locked
+                          ? unit.id === focusedUnitId
                           : expandedUnitIds.has(unit.id)
                       }
-                      generating={generating}
-                      activeLessonId={activeLessonId}
+                      locked={locked}
+                      generatingLessonId={generating ? activeLessonId : undefined}
                       lessonMarker={lessonMarker}
                       highlightedPointIds={highlightedPointIds}
+                      lessonAside={lessonAside}
+                      unitAside={unitAside}
                       onToggle={() => toggle(setExpandedUnitIds, unit.id)}
                       onLessonFocus={onLessonFocus}
                     />
