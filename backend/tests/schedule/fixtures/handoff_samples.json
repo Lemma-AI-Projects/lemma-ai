@@ -1,0 +1,552 @@
+{
+  "source": "lemma-schedule-system-handoff.canvas.tsx",
+  "comfort": 6,
+  "today": 5,
+  "moved_to": 7,
+  "tasks_start": [
+    {
+      "course": "物理",
+      "number": 1,
+      "title": "一次函数与斜率",
+      "weight": 2,
+      "day": 0,
+      "progress": 0
+    },
+    {
+      "course": "物理",
+      "number": 2,
+      "title": "速度与图像",
+      "weight": 2,
+      "day": 4,
+      "progress": 0
+    },
+    {
+      "course": "物理",
+      "number": 3,
+      "title": "质点、参考系和位移",
+      "weight": 3,
+      "day": 9,
+      "progress": 0
+    },
+    {
+      "course": "物理",
+      "number": 4,
+      "title": "速度与加速度",
+      "weight": 2,
+      "day": 16,
+      "progress": 0
+    },
+    {
+      "course": "物理",
+      "number": 5,
+      "title": "速度与时间",
+      "weight": 2,
+      "day": 21,
+      "progress": 0
+    },
+    {
+      "course": "物理",
+      "number": 6,
+      "title": "位移与时间",
+      "weight": 3,
+      "day": 23,
+      "progress": 0
+    },
+    {
+      "course": "物理",
+      "number": 7,
+      "title": "自由落体",
+      "weight": 2,
+      "day": 28,
+      "progress": 0
+    },
+    {
+      "course": "数学",
+      "number": 1,
+      "title": "数学第 1 课",
+      "weight": 3,
+      "day": 1,
+      "progress": 0
+    },
+    {
+      "course": "数学",
+      "number": 2,
+      "title": "数学第 2 课",
+      "weight": 3,
+      "day": 3,
+      "progress": 0
+    },
+    {
+      "course": "数学",
+      "number": 3,
+      "title": "数学第 3 课",
+      "weight": 3,
+      "day": 8,
+      "progress": 0
+    },
+    {
+      "course": "数学",
+      "number": 4,
+      "title": "数学第 4 课",
+      "weight": 3,
+      "day": 10,
+      "progress": 0
+    },
+    {
+      "course": "数学",
+      "number": 5,
+      "title": "数学第 5 课",
+      "weight": 3,
+      "day": 15,
+      "progress": 0
+    },
+    {
+      "course": "数学",
+      "number": 6,
+      "title": "数学第 6 课",
+      "weight": 3,
+      "day": 17,
+      "progress": 0
+    }
+  ],
+  "tasks_sat_before": [
+    {
+      "course": "物理",
+      "number": 1,
+      "title": "一次函数与斜率",
+      "weight": 2,
+      "day": 0,
+      "progress": 1
+    },
+    {
+      "course": "物理",
+      "number": 2,
+      "title": "速度与图像",
+      "weight": 2,
+      "day": 4,
+      "progress": 0
+    },
+    {
+      "course": "物理",
+      "number": 3,
+      "title": "质点、参考系和位移",
+      "weight": 3,
+      "day": 9,
+      "progress": 0
+    },
+    {
+      "course": "物理",
+      "number": 4,
+      "title": "速度与加速度",
+      "weight": 2,
+      "day": 16,
+      "progress": 0
+    },
+    {
+      "course": "物理",
+      "number": 5,
+      "title": "速度与时间",
+      "weight": 2,
+      "day": 21,
+      "progress": 0
+    },
+    {
+      "course": "物理",
+      "number": 6,
+      "title": "位移与时间",
+      "weight": 3,
+      "day": 23,
+      "progress": 0
+    },
+    {
+      "course": "物理",
+      "number": 7,
+      "title": "自由落体",
+      "weight": 2,
+      "day": 28,
+      "progress": 0
+    },
+    {
+      "course": "数学",
+      "number": 1,
+      "title": "数学第 1 课",
+      "weight": 3,
+      "day": 1,
+      "progress": 1
+    },
+    {
+      "course": "数学",
+      "number": 2,
+      "title": "数学第 2 课",
+      "weight": 3,
+      "day": 3,
+      "progress": 1
+    },
+    {
+      "course": "数学",
+      "number": 3,
+      "title": "数学第 3 课",
+      "weight": 3,
+      "day": 8,
+      "progress": 0
+    },
+    {
+      "course": "数学",
+      "number": 4,
+      "title": "数学第 4 课",
+      "weight": 3,
+      "day": 10,
+      "progress": 0
+    },
+    {
+      "course": "数学",
+      "number": 5,
+      "title": "数学第 5 课",
+      "weight": 3,
+      "day": 15,
+      "progress": 0
+    },
+    {
+      "course": "数学",
+      "number": 6,
+      "title": "数学第 6 课",
+      "weight": 3,
+      "day": 17,
+      "progress": 0
+    }
+  ],
+  "tasks_sat_after": [
+    {
+      "course": "物理",
+      "number": 1,
+      "title": "一次函数与斜率",
+      "weight": 2,
+      "day": 0,
+      "progress": 1
+    },
+    {
+      "course": "物理",
+      "number": 2,
+      "title": "速度与图像",
+      "weight": 2,
+      "day": 7,
+      "progress": 0
+    },
+    {
+      "course": "物理",
+      "number": 3,
+      "title": "质点、参考系和位移",
+      "weight": 3,
+      "day": 9,
+      "progress": 0
+    },
+    {
+      "course": "物理",
+      "number": 4,
+      "title": "速度与加速度",
+      "weight": 2,
+      "day": 16,
+      "progress": 0
+    },
+    {
+      "course": "物理",
+      "number": 5,
+      "title": "速度与时间",
+      "weight": 2,
+      "day": 21,
+      "progress": 0
+    },
+    {
+      "course": "物理",
+      "number": 6,
+      "title": "位移与时间",
+      "weight": 3,
+      "day": 23,
+      "progress": 0
+    },
+    {
+      "course": "物理",
+      "number": 7,
+      "title": "自由落体",
+      "weight": 2,
+      "day": 28,
+      "progress": 0
+    },
+    {
+      "course": "数学",
+      "number": 1,
+      "title": "数学第 1 课",
+      "weight": 3,
+      "day": 1,
+      "progress": 1
+    },
+    {
+      "course": "数学",
+      "number": 2,
+      "title": "数学第 2 课",
+      "weight": 3,
+      "day": 3,
+      "progress": 1
+    },
+    {
+      "course": "数学",
+      "number": 3,
+      "title": "数学第 3 课",
+      "weight": 3,
+      "day": 8,
+      "progress": 0
+    },
+    {
+      "course": "数学",
+      "number": 4,
+      "title": "数学第 4 课",
+      "weight": 3,
+      "day": 10,
+      "progress": 0
+    },
+    {
+      "course": "数学",
+      "number": 5,
+      "title": "数学第 5 课",
+      "weight": 3,
+      "day": 15,
+      "progress": 0
+    },
+    {
+      "course": "数学",
+      "number": 6,
+      "title": "数学第 6 课",
+      "weight": 3,
+      "day": 17,
+      "progress": 0
+    }
+  ],
+  "weeks": {
+    "start_week1": [
+      {
+        "day": 0,
+        "study_day": true,
+        "tasks": [
+          {
+            "course": "物理",
+            "number": 1,
+            "status": null
+          }
+        ],
+        "load": 2
+      },
+      {
+        "day": 1,
+        "study_day": true,
+        "tasks": [
+          {
+            "course": "数学",
+            "number": 1,
+            "status": null
+          }
+        ],
+        "load": 3
+      },
+      {
+        "day": 2,
+        "study_day": true,
+        "tasks": [],
+        "load": 0
+      },
+      {
+        "day": 3,
+        "study_day": true,
+        "tasks": [
+          {
+            "course": "数学",
+            "number": 2,
+            "status": null
+          }
+        ],
+        "load": 3
+      },
+      {
+        "day": 4,
+        "study_day": true,
+        "tasks": [
+          {
+            "course": "物理",
+            "number": 2,
+            "status": null
+          }
+        ],
+        "load": 2
+      },
+      {
+        "day": 5,
+        "study_day": false,
+        "tasks": [],
+        "load": 0
+      },
+      {
+        "day": 6,
+        "study_day": false,
+        "tasks": [],
+        "load": 0
+      }
+    ],
+    "sat_before_week1": [
+      {
+        "day": 0,
+        "study_day": true,
+        "tasks": [
+          {
+            "course": "物理",
+            "number": 1,
+            "status": "完成"
+          }
+        ],
+        "load": 0
+      },
+      {
+        "day": 1,
+        "study_day": true,
+        "tasks": [
+          {
+            "course": "数学",
+            "number": 1,
+            "status": "完成"
+          }
+        ],
+        "load": 0
+      },
+      {
+        "day": 2,
+        "study_day": true,
+        "tasks": [],
+        "load": 0
+      },
+      {
+        "day": 3,
+        "study_day": true,
+        "tasks": [
+          {
+            "course": "数学",
+            "number": 2,
+            "status": "完成"
+          }
+        ],
+        "load": 0
+      },
+      {
+        "day": 4,
+        "study_day": true,
+        "tasks": [
+          {
+            "course": "物理",
+            "number": 2,
+            "status": "过期"
+          }
+        ],
+        "load": 2
+      },
+      {
+        "day": 5,
+        "study_day": false,
+        "tasks": [],
+        "load": 0
+      },
+      {
+        "day": 6,
+        "study_day": false,
+        "tasks": [],
+        "load": 0
+      }
+    ],
+    "sat_after_week2": [
+      {
+        "day": 7,
+        "study_day": true,
+        "tasks": [
+          {
+            "course": "物理",
+            "number": 2,
+            "status": "待办"
+          }
+        ],
+        "load": 2
+      },
+      {
+        "day": 8,
+        "study_day": true,
+        "tasks": [
+          {
+            "course": "数学",
+            "number": 3,
+            "status": "待办"
+          }
+        ],
+        "load": 3
+      },
+      {
+        "day": 9,
+        "study_day": true,
+        "tasks": [
+          {
+            "course": "物理",
+            "number": 3,
+            "status": "待办"
+          }
+        ],
+        "load": 3
+      },
+      {
+        "day": 10,
+        "study_day": true,
+        "tasks": [
+          {
+            "course": "数学",
+            "number": 4,
+            "status": "待办"
+          }
+        ],
+        "load": 3
+      },
+      {
+        "day": 11,
+        "study_day": true,
+        "tasks": [],
+        "load": 0
+      },
+      {
+        "day": 12,
+        "study_day": false,
+        "tasks": [],
+        "load": 0
+      },
+      {
+        "day": 13,
+        "study_day": false,
+        "tasks": [],
+        "load": 0
+      }
+    ]
+  },
+  "load_week2_weekdays": [
+    {
+      "day": 7,
+      "load": 2
+    },
+    {
+      "day": 8,
+      "load": 3
+    },
+    {
+      "day": 9,
+      "load": 3
+    },
+    {
+      "day": 10,
+      "load": 3
+    },
+    {
+      "day": 11,
+      "load": 0
+    }
+  ]
+}

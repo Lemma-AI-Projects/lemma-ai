@@ -5,6 +5,9 @@ import uuid
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from core.transaction import transaction
+from services import course_library, course_scheduling
+
 
 async def delete_course(db: AsyncSession, *, user_id: uuid.UUID, course_id: uuid.UUID) -> None:
     """One transaction scope: course_library.delete_course (locks the course
@@ -14,4 +17,6 @@ async def delete_course(db: AsyncSession, *, user_id: uuid.UUID, course_id: uuid
 
     Lock order matches the global rule: course row first, schedule second.
     """
-    raise NotImplementedError
+    async with transaction(db):
+        await course_library.delete_course(db, user_id=user_id, course_id=course_id)
+        await course_scheduling.withdraw_course_tasks(db, user_id=user_id, course_id=course_id)

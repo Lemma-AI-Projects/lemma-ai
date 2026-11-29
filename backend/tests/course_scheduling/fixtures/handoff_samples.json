@@ -1,0 +1,444 @@
+{
+  "source": "lemma-course-scheduling-handoff.canvas.tsx",
+  "comfort": 6,
+  "two_weeks_days": 14,
+  "one_month_days": 30,
+  "study_weekdays": [
+    0,
+    1,
+    2,
+    3,
+    4
+  ],
+  "weights": [
+    2,
+    2,
+    3,
+    2,
+    2,
+    3,
+    2
+  ],
+  "math_load": {
+    "1": 3,
+    "3": 3,
+    "8": 3,
+    "10": 3,
+    "15": 3,
+    "17": 3
+  },
+  "first": [
+    {
+      "load": "none",
+      "period": "不限",
+      "start": 0,
+      "end": null,
+      "days": [
+        0,
+        0,
+        1,
+        2,
+        2,
+        3,
+        3
+      ],
+      "peak": 5
+    },
+    {
+      "load": "none",
+      "period": "2 周",
+      "start": 0,
+      "end": 13,
+      "days": [
+        0,
+        1,
+        2,
+        4,
+        7,
+        8,
+        10
+      ],
+      "peak": 3
+    },
+    {
+      "load": "none",
+      "period": "1 个月",
+      "start": 0,
+      "end": 29,
+      "days": [
+        0,
+        2,
+        7,
+        11,
+        16,
+        21,
+        25
+      ],
+      "peak": 3
+    },
+    {
+      "load": "none",
+      "period": "到某天：第 1 周周五",
+      "start": 0,
+      "end": 4,
+      "days": [
+        0,
+        0,
+        1,
+        2,
+        2,
+        3,
+        4
+      ],
+      "peak": 4
+    },
+    {
+      "load": "math",
+      "period": "不限",
+      "start": 0,
+      "end": null,
+      "days": [
+        0,
+        0,
+        2,
+        2,
+        3,
+        4,
+        4
+      ],
+      "peak": 5
+    },
+    {
+      "load": "math",
+      "period": "2 周",
+      "start": 0,
+      "end": 13,
+      "days": [
+        0,
+        0,
+        2,
+        4,
+        7,
+        9,
+        11
+      ],
+      "peak": 4
+    },
+    {
+      "load": "math",
+      "period": "1 个月",
+      "start": 0,
+      "end": 29,
+      "days": [
+        0,
+        4,
+        9,
+        16,
+        21,
+        23,
+        28
+      ],
+      "peak": 3
+    },
+    {
+      "load": "math",
+      "period": "到某天：第 1 周周五",
+      "start": 0,
+      "end": 4,
+      "days": [
+        0,
+        0,
+        2,
+        2,
+        3,
+        4,
+        4
+      ],
+      "peak": 5
+    }
+  ],
+  "lin_plan": {
+    "days": [
+      0,
+      2,
+      7,
+      11,
+      16,
+      21,
+      25
+    ],
+    "peak": 3
+  },
+  "with_math_one_month": {
+    "days": [
+      0,
+      4,
+      9,
+      16,
+      21,
+      23,
+      28
+    ],
+    "peak": 3
+  },
+  "relevel": [
+    {
+      "key": "甲",
+      "weights": [
+        2,
+        3,
+        2,
+        2,
+        3,
+        2
+      ],
+      "numbers": [
+        2,
+        3,
+        4,
+        5,
+        6,
+        7
+      ],
+      "start": 3,
+      "end": 29,
+      "load": "none",
+      "days": [
+        3,
+        7,
+        11,
+        16,
+        21,
+        25
+      ],
+      "peak": 3
+    },
+    {
+      "key": "乙",
+      "weights": [
+        1,
+        3,
+        2,
+        2,
+        3,
+        2
+      ],
+      "numbers": [
+        2,
+        3,
+        4,
+        5,
+        6,
+        7
+      ],
+      "start": 3,
+      "end": 29,
+      "load": "none",
+      "days": [
+        3,
+        4,
+        10,
+        15,
+        18,
+        25
+      ],
+      "peak": 3
+    },
+    {
+      "key": "丙",
+      "weights": [
+        2,
+        3,
+        2,
+        2,
+        3,
+        2
+      ],
+      "numbers": [
+        2,
+        3,
+        4,
+        5,
+        6,
+        7
+      ],
+      "start": 9,
+      "end": 29,
+      "load": "none",
+      "days": [
+        9,
+        11,
+        16,
+        18,
+        22,
+        25
+      ],
+      "peak": 3
+    },
+    {
+      "key": "丁",
+      "weights": [
+        3,
+        2
+      ],
+      "numbers": [
+        6,
+        7
+      ],
+      "start": 14,
+      "end": 13,
+      "load": "none",
+      "days": [
+        14,
+        14
+      ],
+      "peak": 5
+    },
+    {
+      "key": "戊",
+      "weights": [
+        2,
+        3,
+        2,
+        2,
+        3,
+        2
+      ],
+      "numbers": [
+        2,
+        3,
+        4,
+        5,
+        6,
+        7
+      ],
+      "start": 5,
+      "end": 29,
+      "load": "math",
+      "days": [
+        7,
+        9,
+        16,
+        21,
+        23,
+        28
+      ],
+      "peak": 3
+    }
+  ],
+  "a_same": true,
+  "walkthrough_two_weeks_math": {
+    "start": 0,
+    "end": 13,
+    "slots": [
+      {
+        "day": 0,
+        "existing": 0
+      },
+      {
+        "day": 1,
+        "existing": 3
+      },
+      {
+        "day": 2,
+        "existing": 0
+      },
+      {
+        "day": 3,
+        "existing": 3
+      },
+      {
+        "day": 4,
+        "existing": 0
+      },
+      {
+        "day": 7,
+        "existing": 0
+      },
+      {
+        "day": 8,
+        "existing": 3
+      },
+      {
+        "day": 9,
+        "existing": 0
+      },
+      {
+        "day": 10,
+        "existing": 3
+      },
+      {
+        "day": 11,
+        "existing": 0
+      }
+    ],
+    "level": 2.6666666666666665,
+    "ideal_amounts": [
+      2.6666666666666665,
+      0,
+      2.6666666666666665,
+      0,
+      2.6666666666666665,
+      2.6666666666666665,
+      0,
+      2.6666666666666665,
+      0,
+      2.6666666666666665
+    ],
+    "ideal_days": [
+      0,
+      0,
+      2,
+      4,
+      5,
+      7,
+      9
+    ],
+    "days": [
+      0,
+      0,
+      2,
+      4,
+      7,
+      9,
+      11
+    ],
+    "totals": [
+      4,
+      3,
+      3,
+      3,
+      2,
+      2,
+      3,
+      3,
+      3,
+      2
+    ],
+    "flat": 82,
+    "peak": 4
+  },
+  "walkthrough_unlimited": {
+    "start": 0,
+    "tried": [
+      [
+        3,
+        7
+      ],
+      [
+        4,
+        5
+      ]
+    ],
+    "days": [
+      0,
+      0,
+      1,
+      2,
+      2,
+      3,
+      3
+    ],
+    "peak": 5
+  }
+}

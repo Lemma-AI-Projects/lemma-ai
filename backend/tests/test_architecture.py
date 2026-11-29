@@ -49,7 +49,9 @@ MODEL_OWNERS: dict[str, str] = {
 MODEL_SCAN_ROOTS = ("api", "services", "tasks", "ai", "qbank", "core", "main")
 
 # Inside the schedule system the schedule book never imports the rules layer.
-SCHEDULE_BOOK = frozenset({"services.schedule.ledger", "services.schedule.ordering"})
+SCHEDULE_BOOK = frozenset(
+    {"services.schedule.ledger", "services.schedule.ordering", "services.schedule.ledger_decisions"}
+)
 RULES_LAYER = frozenset(
     {"services.schedule.rules", "services.schedule.sources", "services.schedule.derived"}
 )
@@ -62,7 +64,9 @@ PURE_MODULES = frozenset(
         "services.course_library.prerequisites",
         "services.course_library.point_ids",
         "services.course_library.derived",
+        "services.course_library.guards",
         "services.schedule.ordering",
+        "services.schedule.ledger_decisions",
         "services.schedule.derived",
         "services.course_scheduling.periods",
         "services.course_scheduling.algorithm",

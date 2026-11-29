@@ -13,6 +13,11 @@ from celery import Celery
 from celery.schedules import crontab
 
 from core.config import settings
+from services.schedule_sources import register_schedule_sources
+from services.user_service import check_default_timezone
+
+check_default_timezone()
+register_schedule_sources()
 
 celery_app = Celery(
     "lemma",

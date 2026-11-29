@@ -38,6 +38,9 @@ class Profile(Base):
         String, nullable=False, server_default="free"
     )
     avatar_color: Mapped[str] = mapped_column(String, nullable=False)
+    # IANA timezone name (e.g. Asia/Shanghai) that decides the user's "today";
+    # NULL or invalid -> the default in services/product_params.py.
+    timezone: Mapped[str | None] = mapped_column(String, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         TIMESTAMP(timezone=True), nullable=False, server_default=func.now()
     )

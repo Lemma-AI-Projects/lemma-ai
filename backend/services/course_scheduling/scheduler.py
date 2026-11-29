@@ -7,11 +7,85 @@ schedule lock.
 """
 
 import uuid
+from dataclasses import dataclass
 from datetime import date
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from services.course_scheduling.types import LessonDate
+from core.transaction import transaction
+from services import course_library, schedule
+from services.course_scheduling.algorithm import plan_dates
+from services.course_scheduling.errors import COURSE_NOT_CONFIRMED, CourseSchedulingError
+from services.course_scheduling.periods import end_date_for
+from services.course_scheduling.plans import get_plan, read_plan_fresh, set_dates
+from services.course_scheduling.types import COURSE_SOURCE_KIND, LessonDate, SchedulePlan
+from services.product_params import COURSE_SCHEDULING
+
+
+def course_source(course_id: uuid.UUID) -> schedule.SourceRef:
+    return schedule.SourceRef(kind=COURSE_SOURCE_KIND, id=str(course_id))
+
+
+def end_date(plan: SchedulePlan, start: date) -> date | None:
+    return end_date_for(
+        plan.period,
+        start=start,
+        deadline=plan.deadline,
+        two_weeks_days=COURSE_SCHEDULING.two_weeks_days,
+        one_month_days=COURSE_SCHEDULING.one_month_days,
+    )
+
+
+async def existing_load(
+    db: AsyncSession,
+    *,
+    user_id: uuid.UUID,
+    start: date,
+    today: date,
+    exclude: schedule.SourceRef | None,
+) -> dict[date, float]:
+    """已有的负荷 from `start` on (through the rules layer's 查负荷)."""
+    days = await schedule.load_by_day(
+        db, user_id=user_id, start=start, end=None, today=today, exclude_source=exclude
+    )
+    return {entry.day: entry.load for entry in days if entry.load}
+
+
+@dataclass(frozen=True)
+class _Lesson:
+    id: uuid.UUID
+    number: int
+    title: str
+    weight: int
+
+
+async def _lessons(
+    db: AsyncSession, *, user_id: uuid.UUID, course_id: uuid.UUID
+) -> tuple[str | None, list[_Lesson]]:
+    syllabus = await course_library.get_syllabus(db, user_id=user_id, course_id=course_id)
+    if syllabus is None:
+        return None, []
+    lessons = [
+        _Lesson(id=lesson.id, number=lesson.number, title=lesson.title, weight=lesson.weight)
+        for chapter in syllabus.chapters
+        for unit in chapter.units
+        for lesson in unit.lessons
+    ]
+    return syllabus.name, lessons
+
+
+def lesson_dates(
+    plan: SchedulePlan, weights: list[float], *, start: date, end: date | None, load: dict[date, float]
+) -> list[date]:
+    """plan_dates with the plan's study weekdays and the comfort load."""
+    return plan_dates(
+        weights,
+        start=start,
+        end=end,
+        study_weekdays=plan.study_weekdays,
+        load=load,
+        comfort=schedule.comfort_load(),
+    )
 
 
 async def preview(
@@ -20,7 +94,20 @@ async def preview(
     """试排: start = today, end from the period counted from today, the
     (possibly unconfirmed) syllabus, load from today on. Writes nothing.
     Empty when the course has no plan or no syllabus yet."""
-    raise NotImplementedError
+    plan = await get_plan(db, user_id=user_id, course_id=course_id)
+    if plan is None:
+        return []
+    _, lessons = await _lessons(db, user_id=user_id, course_id=course_id)
+    if not lessons:
+        return []
+    load = await existing_load(db, user_id=user_id, start=today, today=today, exclude=course_source(course_id))
+    dates = lesson_dates(
+        plan, [lesson.weight for lesson in lessons], start=today, end=end_date(plan, today), load=load
+    )
+    return [
+        LessonDate(lesson_id=lesson.id, number=lesson.number, planned_date=day)
+        for lesson, day in zip(lessons, dates, strict=True)
+    ]
 
 
 async def place_into_schedule(
@@ -45,7 +132,41 @@ async def place_into_schedule(
     `today` is computed by the caller when it runs (in a Celery task: at
     execution, never at enqueue time).
     """
-    raise NotImplementedError
+    source = course_source(course_id)
+    async with transaction(db):
+        await schedule.lock_user_schedule(db, user_id=user_id)
+        plan = await read_plan_fresh(db, user_id=user_id, course_id=course_id)
+        if plan is None:
+            return
+        course = await course_library.get_course(db, user_id=user_id, course_id=course_id)
+        if course is None:
+            raise course_library.CourseLibraryError(course_library.COURSE_NOT_FOUND)
+        if course.deleted_at is not None:
+            raise course_library.CourseLibraryError(course_library.COURSE_DELETED)
+        if course.status != "confirmed":
+            raise CourseSchedulingError(COURSE_NOT_CONFIRMED)
+        if await schedule.list_source_tasks(db, user_id=user_id, source=source):
+            return
+        name, lessons = await _lessons(db, user_id=user_id, course_id=course_id)
+        start, end = today, end_date(plan, today)
+        load = await existing_load(db, user_id=user_id, start=start, today=today, exclude=source)
+        dates = lesson_dates(plan, [lesson.weight for lesson in lessons], start=start, end=end, load=load)
+        await schedule.place_tasks(
+            db,
+            user_id=user_id,
+            source=source,
+            tasks=[
+                schedule.NewTask(
+                    item_ref=str(lesson.id),
+                    title=f"{name} · 第 {lesson.number} 课 {lesson.title}",
+                    weight=lesson.weight,
+                    sequence=lesson.number,
+                    planned_date=day,
+                )
+                for lesson, day in zip(lessons, dates, strict=True)
+            ],
+        )
+        await set_dates(db, course_id=course_id, start_date=start, end_date=end)
 
 
 async def withdraw_course_tasks(
@@ -54,4 +175,4 @@ async def withdraw_course_tasks(
     """撤走任务: withdraw all of the course's unfinished tasks; finished ones and
     the plan stay. Called by services/course_deletion.py inside the deletion's
     transaction scope."""
-    raise NotImplementedError
+    await schedule.withdraw_tasks(db, user_id=user_id, source=course_source(course_id), item_refs=None)

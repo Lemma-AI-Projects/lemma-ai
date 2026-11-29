@@ -19,7 +19,6 @@ decide what day it is.
 
 from services.schedule.errors import (
     INVALID_PROGRESS,
-    SCHEDULE_BUSY,
     SOURCE_NOT_REGISTERED,
     TASK_COMPLETED,
     TASK_NOT_FOUND,
@@ -51,7 +50,6 @@ from services.schedule.types import (
 
 __all__ = [
     "INVALID_PROGRESS",
-    "SCHEDULE_BUSY",
     "SOURCE_NOT_REGISTERED",
     "TASK_COMPLETED",
     "TASK_NOT_FOUND",

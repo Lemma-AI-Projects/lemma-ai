@@ -8,10 +8,15 @@ from ai import init_ai_runtime, shutdown_ai_runtime
 from api.v1.router import api_router
 from core.aio import drain_protected_writes
 from core.config import settings
+from services.schedule_sources import register_schedule_sources
+from services.user_service import check_default_timezone
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
+    # Every schedule "today" depends on the default timezone loading.
+    check_default_timezone()
+    register_schedule_sources()
     # Fail fast on a broken routing table and open the shared HTTP connection
     # pool that every AI provider call reuses for the process lifetime.
     init_ai_runtime()

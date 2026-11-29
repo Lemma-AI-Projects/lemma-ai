@@ -53,6 +53,9 @@ class CourseKnowledgePoint(Base):
             "order_index",
             name="uq_course_knowledge_points_lesson_id_order_index",
         ),
+        UniqueConstraint(
+            "course_id", "map_index", name="uq_course_knowledge_points_course_id_map_index"
+        ),
     )
 
     course_id: Mapped[uuid.UUID] = mapped_column(
@@ -62,6 +65,9 @@ class CourseKnowledgePoint(Base):
     )
     id: Mapped[str] = mapped_column(String, primary_key=True)
     name: Mapped[str] = mapped_column(String, nullable=False)
+    # Order in the map as written (0..); 查知识地图 lists points by it and
+    # edges by the map_index of their two ends.
+    map_index: Mapped[int] = mapped_column(Integer, nullable=False)
     lesson_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), nullable=True
     )

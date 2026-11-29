@@ -12,3 +12,15 @@ class BusinessError(Exception):
         super().__init__(message or code)
         self.code = code
         self.status_code = status_code
+
+
+RESOURCE_BUSY = "resource_busy"
+
+
+class BusyError(BusinessError):
+    """Waiting for a lock timed out (core/transaction.py converts the
+    database's lock_timeout error into this). Nothing was written; the caller
+    may retry."""
+
+    def __init__(self, message: str = "") -> None:
+        super().__init__(RESOURCE_BUSY, 409, message)
