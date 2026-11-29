@@ -39,7 +39,58 @@ const PYTHON = { id: 'python', title: 'Python Programming Basics' }
 const ALGORITHMS = { id: 'algorithms', title: 'Data Structures and Algorithms' }
 const MACHINE_LEARNING = { id: 'machine-learning', title: 'Machine Learning Foundations' }
 
-export const scheduleTasks: readonly ScheduleTaskMock[] = [
+const PRECALCULUS = { id: 'precalculus', title: 'Precalculus Refresher' }
+
+// 三周之前和一周之后的任务不逐条手写，按课程的提纲排出来（见文件末尾）：
+// 一门课隔几天一次，标题依次从提纲里取。之前的都做完了，之后的都还没开始。
+type LessonKind = 'video' | 'practice' | 'reading' | 'quiz'
+
+const LESSON_KINDS: Record<
+  LessonKind,
+  { tag: ScheduleTaskTag; description: string; steps: number }
+> = {
+  video: { tag: VIDEO, description: 'Watch the lecture and finish the in-video checks', steps: 2 },
+  practice: { tag: PRACTICE, description: 'Work through the exercise set', steps: 4 },
+  reading: { tag: READING, description: 'Read the chapter and take notes', steps: 1 },
+  quiz: { tag: QUIZ, description: 'Short quiz on this unit', steps: 1 },
+}
+
+function outlineTasks({
+  course,
+  done,
+  everyDays,
+  firstDayOffset,
+  idPrefix,
+  lessons,
+  subject,
+}: {
+  course: ScheduleCourseMock
+  done: boolean
+  // 隔几天一次。
+  everyDays: number
+  firstDayOffset: number
+  idPrefix: string
+  lessons: readonly (readonly [title: string, kind: LessonKind])[]
+  // 学科标签（Math / CS / AI）。
+  subject: ScheduleTaskTag
+}): ScheduleTaskMock[] {
+  return lessons.map(([title, kind], index) => {
+    const { tag, description, steps } = LESSON_KINDS[kind]
+    return {
+      id: `${idPrefix}${String(index + 1).padStart(2, '0')}`,
+      title,
+      description,
+      course,
+      tags: [subject, tag],
+      dayOffset: firstDayOffset + index * everyDays,
+      minutes: 45,
+      commentCount: 0,
+      progress: { completed: done ? steps : 0, total: steps },
+    }
+  })
+}
+
+const recentTasks: readonly ScheduleTaskMock[] = [
   { id: 't01', title: 'Matrix multiplication lecture', description: 'Lecture 3 of the linear algebra course, with in-video checks', course: LINEAR_ALGEBRA, tags: [MATH, VIDEO], dayOffset: -21, minutes: 60, commentCount: 0, progress: { completed: 3, total: 3 } },
   { id: 't02', title: 'Python basics quiz', description: 'Variables, control flow and functions', course: PYTHON, tags: [CS, QUIZ], dayOffset: -21, minutes: 30, commentCount: 1, progress: { completed: 1, total: 1 } },
   { id: 't03', title: 'Read "Attention" paper intro', description: 'Abstract, introduction and background sections', course: MACHINE_LEARNING, tags: [AI, PAPER], dayOffset: -20, minutes: 45, commentCount: 0, progress: { completed: 2, total: 2 } },
@@ -88,4 +139,126 @@ export const scheduleTasks: readonly ScheduleTaskMock[] = [
   { id: 't46', title: 'Paper discussion prep', description: 'Prepare three questions for the reading group', course: MACHINE_LEARNING, tags: [AI, PAPER], dayOffset: 4, minutes: 40, commentCount: 0, progress: { completed: 0, total: 2 } },
   { id: 't47', title: 'Error log review', description: 'Go through every mistake from this month', course: CALCULUS, tags: [MATH, READING], dayOffset: 4, minutes: 60, commentCount: 0, progress: { completed: 0, total: 1 } },
   { id: 't48', title: 'Weekly review', description: 'Plan next week and update goals', course: MACHINE_LEARNING, tags: [AI, READING], dayOffset: 6, minutes: 60, commentCount: 0, progress: { completed: 0, total: 1 } },
+]
+
+export const scheduleTasks: readonly ScheduleTaskMock[] = [
+  ...recentTasks,
+  // 上一门课：九月初到十一月初，已经学完。
+  ...outlineTasks({
+    course: PRECALCULUS,
+    subject: MATH,
+    idPrefix: 'pc',
+    firstDayOffset: -84,
+    everyDays: 3,
+    done: true,
+    lessons: [
+      ['Number systems and intervals', 'video'],
+      ['Linear equations review', 'practice'],
+      ['Functions and their graphs', 'video'],
+      ['Transformations of functions', 'practice'],
+      ['Quadratic functions', 'video'],
+      ['Polynomial division', 'practice'],
+      ['Rational functions', 'video'],
+      ['Exponential functions', 'video'],
+      ['Logarithms', 'practice'],
+      ['Exponential and log equations', 'practice'],
+      ['Angles and the unit circle', 'video'],
+      ['Sine and cosine graphs', 'practice'],
+      ['Trigonometric identities', 'video'],
+      ['Inverse trig functions', 'practice'],
+      ['Solving triangles', 'practice'],
+      ['Sequences and series', 'video'],
+      ['Binomial theorem', 'practice'],
+      ['Conic sections', 'video'],
+      ['Precalculus review set', 'practice'],
+      ['Precalculus final quiz', 'quiz'],
+    ],
+  }),
+  // 正在学的五门课：下周起往后五周的安排。
+  ...outlineTasks({
+    course: CALCULUS,
+    subject: MATH,
+    idPrefix: 'ca',
+    firstDayOffset: 7,
+    everyDays: 4,
+    done: false,
+    lessons: [
+      ['Trigonometric substitution', 'practice'],
+      ['Partial fractions', 'practice'],
+      ['Improper integrals', 'video'],
+      ['Area between curves', 'practice'],
+      ['Volumes of revolution', 'video'],
+      ['Arc length', 'practice'],
+      ['Sequences and limits', 'video'],
+      ['Series convergence tests', 'practice'],
+      ['Power series', 'video'],
+    ],
+  }),
+  ...outlineTasks({
+    course: LINEAR_ALGEBRA,
+    subject: MATH,
+    idPrefix: 'la',
+    firstDayOffset: 8,
+    everyDays: 4,
+    done: false,
+    lessons: [
+      ['Orthogonal vectors and subspaces', 'video'],
+      ['Projections onto subspaces', 'video'],
+      ['Least squares practice', 'practice'],
+      ['Gram–Schmidt process', 'video'],
+      ['Determinant properties', 'practice'],
+      ['Symmetric matrices', 'video'],
+      ['Singular value decomposition', 'video'],
+      ['Linear algebra final review', 'practice'],
+    ],
+  }),
+  ...outlineTasks({
+    course: PYTHON,
+    subject: CS,
+    idPrefix: 'py',
+    firstDayOffset: 9,
+    everyDays: 5,
+    done: false,
+    lessons: [
+      ['Functions and scope', 'practice'],
+      ['File input and output', 'practice'],
+      ['Error handling', 'reading'],
+      ['Classes and objects', 'practice'],
+      ['Modules and packages', 'reading'],
+      ['Mini project: text statistics', 'practice'],
+      ['Python final quiz', 'quiz'],
+    ],
+  }),
+  ...outlineTasks({
+    course: ALGORITHMS,
+    subject: CS,
+    idPrefix: 'al',
+    firstDayOffset: 10,
+    everyDays: 5,
+    done: false,
+    lessons: [
+      ['Heaps and priority queues', 'practice'],
+      ['Binary search trees', 'practice'],
+      ['Shortest paths', 'reading'],
+      ['Dynamic programming intro', 'practice'],
+      ['Greedy algorithms', 'practice'],
+      ['Algorithms problem set', 'quiz'],
+    ],
+  }),
+  ...outlineTasks({
+    course: MACHINE_LEARNING,
+    subject: AI,
+    idPrefix: 'ml',
+    firstDayOffset: 11,
+    everyDays: 5,
+    done: false,
+    lessons: [
+      ['ML lecture 5 notes', 'reading'],
+      ['Backpropagation reading', 'reading'],
+      ['Convolutional networks', 'reading'],
+      ['Sequence models', 'reading'],
+      ['Attention revisited', 'reading'],
+      ['Course project proposal', 'practice'],
+    ],
+  }),
 ]

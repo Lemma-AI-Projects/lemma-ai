@@ -209,6 +209,25 @@ export function summarizeMonths(
   return summaries
 }
 
+// 有安排的月份从哪个月到哪个月（都是当月一号）；一件事都没有时是 null。
+export function getTaskMonthSpan(
+  tasksByDay: ReadonlyMap<string, readonly ScheduleTask[]>
+): { first: Date; last: Date } | null {
+  let first: Date | null = null
+  let last: Date | null = null
+  for (const tasks of tasksByDay.values()) {
+    for (const task of tasks) {
+      if (first === null || task.date < first) {
+        first = task.date
+      }
+      if (last === null || task.date > last) {
+        last = task.date
+      }
+    }
+  }
+  return first && last ? { first: startOfMonth(first), last: startOfMonth(last) } : null
+}
+
 // 一门课在某个月里有几件事、做完了几件。
 export interface CourseSummary extends TaskTally {
   course: ScheduleCourse

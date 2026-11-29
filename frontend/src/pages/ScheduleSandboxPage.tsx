@@ -33,29 +33,40 @@ type CalendarOption =
   | `first:${ScheduleCalendarVariant}`
   | `design:${DesignCalendarVariant}`
 
-// 这一轮的新方案（第五轮）。
+// 第五轮的两种外框。这一轮的外框是定死的，不在这里选。
+type PreviousRoundLayout = Exclude<CalendarLayout, 'timeline'>
+
+// 这一轮的新方案（第六轮）：顶栏加一条连续的月份侧栏。
 const CURRENT_ROUND_OPTIONS: { value: CalendarOption; label: string }[] = [
+  { value: 'first:timeline-ring-month', label: '日环月历 6' },
+  { value: 'first:timeline-task-tile', label: '任务月历 5' },
+  { value: 'first:timeline-planner-tile', label: '清单 4' },
+  { value: 'first:timeline-focus-week', label: '聚焦周 4' },
+]
+
+// 上一轮的四套（第五轮），原样留着对照。
+const PREVIOUS_ROUND_OPTIONS: { value: CalendarOption; label: string }[] = [
   { value: 'first:ring-month', label: '日环月历 5' },
   { value: 'first:task-tile', label: '任务月历 4' },
   { value: 'first:planner-tile', label: '清单 3' },
   { value: 'first:focus-week', label: '聚焦周 3' },
 ]
 
-// 这一轮的外框：左边一栏月份，还是上面一条顶栏。
-const LAYOUT_OPTIONS: { value: CalendarLayout; label: string }[] = [
+// 上一轮的外框：左边一栏月份，还是上面一条顶栏。
+const LAYOUT_OPTIONS: { value: PreviousRoundLayout; label: string }[] = [
   { value: 'rail', label: '侧栏' },
   { value: 'header', label: '顶栏' },
 ]
 
-// 上一轮的四套（第四轮），原样留着对照。
-const PREVIOUS_ROUND_OPTIONS: { value: CalendarOption; label: string }[] = [
+// 第四轮的四套，原样留着对照，收在「更早的方案」里。
+const ROUND_FOUR_OPTIONS: { value: CalendarOption; label: string }[] = [
   { value: 'first:entry-ring-month', label: '日环月历 4' },
   { value: 'first:entry-task-tile', label: '任务月历 3' },
   { value: 'first:entry-planner-tile', label: '清单 2' },
   { value: 'first:entry-focus-week', label: '聚焦周 2' },
 ]
 
-// 上一轮里，课程放在哪、从哪里进「按课程看」。
+// 第四轮里，课程放在哪、从哪里进「按课程看」。
 const COURSE_ENTRY_OPTIONS: { value: CalendarCourseEntry; label: string }[] = [
   { value: 'sidebar', label: '侧栏' },
   { value: 'menu', label: '下拉' },
@@ -81,6 +92,7 @@ const EARLIER_OPTION_GROUPS: {
   label: string
   options: { value: CalendarOption; label: string }[]
 }[] = [
+  { label: '第四轮', options: ROUND_FOUR_OPTIONS },
   {
     label: '第三轮',
     options: [
@@ -128,9 +140,9 @@ const RING_MARK_OPTIONS: { value: RingMonthMark; label: string }[] = [
 export function ScheduleSandboxPage() {
   const [today] = useState(() => startOfDay(new Date()))
   const [selectedDate, setSelectedDate] = useState(today)
-  const [option, setOption] = useState<CalendarOption>('first:ring-month')
+  const [option, setOption] = useState<CalendarOption>('first:timeline-ring-month')
   const [ringMark, setRingMark] = useState<RingMonthMark>('ring')
-  const [layout, setLayout] = useState<CalendarLayout>('rail')
+  const [layout, setLayout] = useState<PreviousRoundLayout>('rail')
   // 在「课程」里选过之后，换方案也沿用这个选择；没选过是 null。
   const [chosenCourseEntry, setCourseEntry] = useState<CalendarCourseEntry | null>(null)
 
@@ -149,6 +161,7 @@ export function ScheduleSandboxPage() {
   const [set, variant] = option.split(':') as ['first' | 'design', string]
   const isCurrentRound = CURRENT_ROUND_OPTIONS.some((item) => item.value === option)
   const isPreviousRound = PREVIOUS_ROUND_OPTIONS.some((item) => item.value === option)
+  const isRoundFour = ROUND_FOUR_OPTIONS.some((item) => item.value === option)
   const isEarlierOption = !isCurrentRound && !isPreviousRound
   const courseEntryOptions = getCourseEntryOptions(option)
   // 没选过、或者这套方案不支持选的那种做法时，用这套方案默认的。
@@ -169,14 +182,6 @@ export function ScheduleSandboxPage() {
           value={option}
           onValueChange={setOption}
         />
-        {isCurrentRound && (
-          <SandboxVariantSwitch
-            label="布局"
-            options={LAYOUT_OPTIONS}
-            value={layout}
-            onValueChange={setLayout}
-          />
-        )}
         <SandboxVariantSwitch
           label="上一轮"
           options={PREVIOUS_ROUND_OPTIONS}
@@ -185,16 +190,16 @@ export function ScheduleSandboxPage() {
         />
         {isPreviousRound && (
           <SandboxVariantSwitch
-            label="课程"
-            options={courseEntryOptions}
-            value={courseEntry}
-            onValueChange={setCourseEntry}
+            label="布局"
+            options={LAYOUT_OPTIONS}
+            value={layout}
+            onValueChange={setLayout}
           />
         )}
         <label className="flex items-center gap-2 text-xs text-zinc-500">
           更早的方案
           <select
-            // 现在看的是这一轮的方案时，下拉框停在提示那一项上。
+            // 现在看的是这一轮或上一轮的方案时，下拉框停在提示那一项上。
             value={isEarlierOption ? option : ''}
             onChange={(event) => setOption(event.target.value as CalendarOption)}
             className={cn(
@@ -216,6 +221,14 @@ export function ScheduleSandboxPage() {
             ))}
           </select>
         </label>
+        {isRoundFour && (
+          <SandboxVariantSwitch
+            label="课程"
+            options={courseEntryOptions}
+            value={courseEntry}
+            onValueChange={setCourseEntry}
+          />
+        )}
         {option === 'design:rings' && (
           <SandboxVariantSwitch
             label="格子里的标记"

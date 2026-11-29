@@ -22,6 +22,14 @@ import { type ScheduleCalendarProps } from './scheduleCalendarShared'
 
 // 日程页右侧日历的候选方案。
 //
+// 第六轮（把第五轮的两种外框合成一种：上面一条顶栏放年月和两枚筛选胶囊，
+// 左边留着侧栏、放一条连续的月份，没有「年」这一层，也没有翻月的箭头。见 CalendarFrame 的 timeline）。
+// 格子和第五轮是同一套：
+// - timeline-ring-month：日环月历 6；
+// - timeline-task-tile：任务月历 5；
+// - timeline-planner-tile：清单 4；
+// - timeline-focus-week：聚焦周 4。
+//
 // 第五轮（在第四轮上改：课程和「做完没有」是两枚筛选胶囊，筛了就只留符合的任务；
 // 侧栏只放月份，不再有「一次跳一年」；固定排六周，片不会被拉成竖长条）。
 // 外框由 `layout` 决定（见 CalendarFrame）：左边一栏月份，或者上面一条顶栏。
@@ -57,6 +65,10 @@ import { type ScheduleCalendarProps } from './scheduleCalendarShared'
 //
 // 除了「现状」，都不再用长短表示「要花多久」：格子里只说有几件事、做完没有。
 export type ScheduleCalendarVariant =
+  | 'timeline-ring-month'
+  | 'timeline-task-tile'
+  | 'timeline-planner-tile'
+  | 'timeline-focus-week'
   | 'ring-month'
   | 'task-tile'
   | 'planner-tile'
@@ -85,11 +97,19 @@ export function ScheduleCalendar({
 }: ScheduleCalendarProps & {
   // 只对第四轮的四套起作用。
   courseEntry?: CalendarCourseEntry
-  // 只对第五轮的四套起作用。
+  // 只对第五轮的四套起作用：侧栏（rail）还是顶栏（header）。
   layout?: CalendarLayout
   variant: ScheduleCalendarVariant
 }) {
   switch (variant) {
+    case 'timeline-ring-month':
+      return <ScheduleRingMonthCalendar {...props} layout="timeline" />
+    case 'timeline-task-tile':
+      return <ScheduleTaskTileCalendar {...props} layout="timeline" />
+    case 'timeline-planner-tile':
+      return <SchedulePlannerTileCalendar {...props} layout="timeline" />
+    case 'timeline-focus-week':
+      return <ScheduleFocusWeekCalendar {...props} layout="timeline" />
     case 'ring-month':
       return <ScheduleRingMonthCalendar {...props} layout={layout} />
     case 'task-tile':
