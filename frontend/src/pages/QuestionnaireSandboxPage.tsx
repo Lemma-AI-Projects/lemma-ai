@@ -11,7 +11,10 @@ import {
   type ConversationSourceMessage,
 } from '@/features/conversation/createConversationTurns'
 import { ConversationQuestionnaireCollapsed } from '@/features/conversation/questionnaire/ConversationQuestionnaireCollapsed'
-import { ConversationQuestionnaireDock } from '@/features/conversation/questionnaire/ConversationQuestionnaireDock'
+import {
+  ConversationQuestionnaireDock,
+  type QuestionnaireMultipleStyle,
+} from '@/features/conversation/questionnaire/ConversationQuestionnaireDock'
 import { ConversationQuestionnaireReceipt } from '@/features/conversation/questionnaire/ConversationQuestionnaireReceipt'
 import {
   type QuestionnaireDraft,
@@ -19,10 +22,6 @@ import {
 } from '@/features/conversation/questionnaire/questionnaire'
 import { useQuestionnaire } from '@/features/conversation/questionnaire/useQuestionnaire'
 import { useStickToBottom } from '@/features/conversation/useStickToBottom'
-import { ComposerAttachMenu } from '@/features/home/composer/ComposerAttachMenu'
-import { ComposerAttachmentChips } from '@/features/home/composer/ComposerAttachmentChips'
-import { type ComposerAttachment } from '@/features/home/composer/composerAttachments'
-import { composerAttachmentLibrary } from '@/mock/homeComposer'
 import {
   questionnaireSandboxMessages,
   questionnaireSandboxReply,
@@ -33,6 +32,22 @@ import {
 const SAMPLE_OPTIONS: { value: QuestionnaireSampleId; label: string }[] = [
   { value: 'single-last', label: '末题单选' },
   { value: 'multi-last', label: '末题多选' },
+]
+
+// 待选的多选题样式。单选题不受影响。
+const MULTIPLE_STYLE_OPTIONS: { value: QuestionnaireMultipleStyle; label: string }[] = [
+  { value: 'check', label: '只留对勾' },
+  { value: 'trailing', label: '右侧对勾' },
+  { value: 'chips', label: '胶囊' },
+  { value: 'soft', label: '浅灰圆（之前）' },
+]
+
+// 相邻的几项都勾上时，白底是各自一块还是连成一整块。「胶囊」不是一行一行的，不受影响。
+type MergeOption = 'separate' | 'merged'
+
+const MERGE_OPTIONS: { value: MergeOption; label: string }[] = [
+  { value: 'separate', label: '分开' },
+  { value: 'merged', label: '连成一片' },
 ]
 
 // 问卷现在处在哪一步：
@@ -47,13 +62,18 @@ type StreamEntry =
   | { id: string; kind: 'receipt'; draft: QuestionnaireDraft }
 
 // 一轮完整的演示：一段对话，末尾助手发来一份问卷。换示例或点「重新开始」时整个重来。
-function QuestionnaireDemo({ questions }: { questions: QuestionnaireQuestion[] }) {
+function QuestionnaireDemo({
+  mergeSelected,
+  multipleStyle,
+  questions,
+}: {
+  mergeSelected: boolean
+  multipleStyle: QuestionnaireMultipleStyle
+  questions: QuestionnaireQuestion[]
+}) {
   const [phase, setPhase] = useState<QuestionnairePhase>('open')
   const [inputText, setInputText] = useState('')
   const [entries, setEntries] = useState<StreamEntry[]>([])
-  // 附到下一条消息上的参考资料（加号和首页输入框是同一套：分栏面板，搜索框归右栏垫底色）。
-  // 本地文件目前只记下文件名，不上传。
-  const [attachments, setAttachments] = useState<ComposerAttachment[]>([])
   const questionnaire = useQuestionnaire(questions)
   const scrollRef = useRef<HTMLDivElement>(null)
   const followToBottom = useStickToBottom(scrollRef)
@@ -89,33 +109,12 @@ function QuestionnaireDemo({ questions }: { questions: QuestionnaireQuestion[] }
     ])
   }
 
-  const toggleAttachment = (attachment: ComposerAttachment) => {
-    setAttachments((current) =>
-      current.some((item) => item.id === attachment.id)
-        ? current.filter((item) => item.id !== attachment.id)
-        : [...current, attachment]
-    )
-  }
-
-  const addFiles = (files: File[]) => {
-    setAttachments((current) => [
-      ...current,
-      ...files.map((file) => ({
-        id: `file:${crypto.randomUUID()}`,
-        kind: 'file' as const,
-        title: file.name,
-      })),
-    ])
-  }
-
   const handleSend = (text: string) => {
-    // 问卷展开时，输入框里发来的文字就是当前这道题的回答，附件留着等下一条消息；
-    // 其余时候是普通聊天，附件随这条消息发出（示例里不显示在消息上），输入框清空。
+    // 问卷展开时，输入框里发来的文字就是当前这道题的回答；其余时候是普通聊天。
     if (phase === 'open') {
       questionnaire.answer(text)
     } else {
       appendMessage('user', text)
-      setAttachments([])
     }
   }
 
@@ -144,28 +143,13 @@ function QuestionnaireDemo({ questions }: { questions: QuestionnaireQuestion[] }
         onStop: () => undefined,
         placeholder:
           phase === 'open' ? '没有合适的选项？在这里写下你的回答' : undefined,
-        addMenu: (
-          <ComposerAttachMenu
-            variant="panes"
-            searchLayout="column-field"
-            attachments={attachments}
-            library={composerAttachmentLibrary}
-            onToggle={toggleAttachment}
-            onAddFiles={addFiles}
-          />
-        ),
-        attachments:
-          attachments.length > 0 ? (
-            <ComposerAttachmentChips
-              attachments={attachments}
-              onRemove={toggleAttachment}
-            />
-          ) : undefined,
       }}
       inputDock={
         phase === 'open' ? (
           <ConversationQuestionnaireDock
             questions={questions}
+            multipleStyle={multipleStyle}
+            mergeSelected={mergeSelected}
             index={questionnaire.index}
             draft={questionnaire.draft}
             onIndexChange={questionnaire.goTo}
@@ -182,10 +166,13 @@ function QuestionnaireDemo({ questions }: { questions: QuestionnaireQuestion[] }
     >
       <div className="flex flex-col gap-8 py-6">
         <ConversationMessageList turns={initialTurns} className="py-0" />
-        {phase === 'minimized' && (
-          // 往上收 16px，贴近助手发问卷的那条消息：这一行是那条消息带出来的，不是新的一轮。
-          <div className="-mt-4">
+        {/* 收起的问卷那一行的位置，一直留着：空的时候用负边距抵掉列表的行距，不占地方。
+            这一行出现时连同它上面 16px 的间距一起从 0 长出来，消息不会先跳一下。
+            间距比别的消息小，贴近助手发问卷的那条：它是那条消息带出来的，不是新的一轮。 */}
+        <div className="-mt-8">
+          {phase === 'minimized' && (
             <ConversationQuestionnaireCollapsed
+              className="pt-4"
               questions={questions}
               index={questionnaire.index}
               draft={questionnaire.draft}
@@ -194,8 +181,8 @@ function QuestionnaireDemo({ questions }: { questions: QuestionnaireQuestion[] }
                 setPhase('open')
               }}
             />
-          </div>
-        )}
+          )}
+        </div>
         {entryTurns.map(({ entry, turn }) =>
           entry.kind === 'receipt' ? (
             <ConversationQuestionnaireReceipt
@@ -216,6 +203,8 @@ function QuestionnaireDemo({ questions }: { questions: QuestionnaireQuestion[] }
 // 问卷贴在输入框上方、一次一题，作答、收起、提交都在对话里完成。不发任何请求。
 export function QuestionnaireSandboxPage() {
   const [sample, setSample] = useState<QuestionnaireSampleId>('single-last')
+  const [multipleStyle, setMultipleStyle] = useState<QuestionnaireMultipleStyle>('check')
+  const [merge, setMerge] = useState<MergeOption>('merged')
   // 每点一次「重新开始」加一，用来让演示整个重来。
   const [round, setRound] = useState(0)
 
@@ -228,6 +217,18 @@ export function QuestionnaireSandboxPage() {
           options={SAMPLE_OPTIONS}
           value={sample}
           onValueChange={setSample}
+        />
+        <SandboxVariantSwitch
+          label="多选样式"
+          options={MULTIPLE_STYLE_OPTIONS}
+          value={multipleStyle}
+          onValueChange={setMultipleStyle}
+        />
+        <SandboxVariantSwitch
+          label="相邻勾选"
+          options={MERGE_OPTIONS}
+          value={merge}
+          onValueChange={setMerge}
         />
         <button
           type="button"
@@ -242,6 +243,8 @@ export function QuestionnaireSandboxPage() {
         <QuestionnaireDemo
           key={`${sample}:${round}`}
           questions={questionnaireSandboxSamples[sample]}
+          multipleStyle={multipleStyle}
+          mergeSelected={merge === 'merged'}
         />
       </div>
     </div>
