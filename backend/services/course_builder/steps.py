@@ -13,14 +13,7 @@ from datetime import datetime
 from typing import Literal
 
 from services.course_builder.errors import NOT_STARTED, STALLED
-from services.course_builder.types import (
-    BuildStatus,
-    BuildStep,
-    Facts,
-    RunState,
-    ScheduleStatus,
-    Work,
-)
+from services.course_builder.types import BuildStatus, BuildStep, Facts, RunState, Work
 from services.course_library import CourseInfo
 
 StepKind = Literal["ai", "user"]
@@ -89,10 +82,3 @@ def page_status(
     if run.status == "failed":
         return "failed", run.error_code
     return "failed", NOT_STARTED
-
-
-def schedule_status(has_plan: bool, placed: bool) -> ScheduleStatus:
-    """No plan -> none; the plan has a start date -> placed; else pending."""
-    if not has_plan:
-        return "none"
-    return "placed" if placed else "pending"

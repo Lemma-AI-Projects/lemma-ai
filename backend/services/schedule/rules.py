@@ -1,4 +1,4 @@
-"""Rules layer (规则层): overdue processing, the three queries, comfort load.
+"""Rules layer (规则层): overdue processing, the queries, comfort load.
 
 Doesn't know which course a task belongs to; reaches sources only through
 the registry.
@@ -50,6 +50,7 @@ from services.schedule.derived import daily_load, overdue_sources, sources_in_pl
 from services.schedule.errors import SOURCE_NOT_REGISTERED, ScheduleError
 from services.schedule.ledger import (
     first_placed,
+    list_source_tasks,
     list_tasks_in_range,
     list_unfinished_tasks,
     record_progress,
@@ -208,6 +209,18 @@ async def list_tasks(
     """查任务: tasks planned from start to end inclusive, each with its status."""
     await _ensure_overdue_processed(db, user_id=user_id, today=today)
     tasks = await list_tasks_in_range(db, user_id=user_id, start=start, end=end)
+    return [_view(task, today) for task in tasks]
+
+
+async def list_tasks_by_source(
+    db: AsyncSession, *, user_id: uuid.UUID, source: SourceRef, today: date
+) -> list[TaskView]:
+    """按来源查任务: every task of one source, finished or not, each with its
+    status, by sequence. Unlike the schedule book's list_source_tasks (which
+    replans read), overdue is processed first, so the days are the ones the
+    calendar shows."""
+    await _ensure_overdue_processed(db, user_id=user_id, today=today)
+    tasks = await list_source_tasks(db, user_id=user_id, source=source)
     return [_view(task, today) for task in tasks]
 
 

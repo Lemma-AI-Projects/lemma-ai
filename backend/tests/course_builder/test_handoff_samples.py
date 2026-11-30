@@ -12,6 +12,7 @@ import pytest
 
 from services.course_builder import cross_check, map_checks, questionnaire, settings, syllabus_checks, texts
 from services.course_builder.types import AnswerInput, RulingAnswer, ScheduleChoice
+from services.course_scheduling import PlanInput
 from services.product_params import COURSE_BUILDER
 from tests.course_builder import samples as s
 
@@ -243,3 +244,28 @@ def test_schedule_choice_shape() -> None:
     with pytest.raises(ValueError):
         ScheduleChoice(weekdays=[1], period="date", end_date="12/01")
     assert ScheduleChoice(weekdays=[4, 0], period="2w").weekdays == [0, 4]
+
+
+@pytest.mark.parametrize(
+    "plan",
+    [
+        PlanInput(study_weekdays=[0, 1, 2, 3, 4], period="one_month"),
+        PlanInput(study_weekdays=[5, 6], period="two_weeks"),
+        PlanInput(study_weekdays=[2], period="unlimited"),
+        PlanInput(study_weekdays=[0, 3], period="until_date", deadline=date(2026, 12, 31)),
+    ],
+)
+def test_stored_plan_back_in_the_pages_shape(plan: PlanInput) -> None:
+    choice = settings.choice_from_plan(plan)
+    assert choice is not None
+    assert settings.plan_from_choice(choice) == plan
+
+
+def test_page_shapes_of_stored_plans() -> None:
+    lin = settings.plan_from_choice(ScheduleChoice(weekdays=[0, 1, 2, 3, 4], period="1m"))
+    assert settings.choice_from_plan(lin) == ScheduleChoice(weekdays=[0, 1, 2, 3, 4], period="1m", end_date="")
+    dated = PlanInput(study_weekdays=[0], period="until_date", deadline=date(2026, 12, 31))
+    assert settings.choice_from_plan(dated) == ScheduleChoice(weekdays=[0], period="date", end_date="2026-12-31")
+    undated = settings.plan_from_choice(ScheduleChoice(weekdays=[0], period="date", end_date=""))
+    assert settings.choice_from_plan(undated) == ScheduleChoice(weekdays=[0], period="none", end_date="")
+    assert settings.choice_from_plan(None) is None

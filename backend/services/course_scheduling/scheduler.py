@@ -1,4 +1,4 @@
-"""试排, 排进日程, 撤走任务.
+"""排进日程, 查已排的日子, 撤走任务.
 
 Reads lessons through the course library's public queries and load through
 the schedule rules layer; writes tasks only through the schedule book's
@@ -88,25 +88,29 @@ def lesson_dates(
     )
 
 
-async def preview(
+async def placed_lessons(
     db: AsyncSession, *, user_id: uuid.UUID, course_id: uuid.UUID, today: date
 ) -> list[LessonDate]:
-    """试排: start = today, end from the period counted from today, the
-    (possibly unconfirmed) syllabus, load from today on. Writes nothing.
-    Empty when the course has no plan or no syllabus yet."""
+    """查已排的日子: every lesson of the course as the schedule has it now —
+    its planned day and status, finished lessons included — in lesson order.
+    Read through the rules layer's 按来源查任务, so overdue is processed first
+    and the days are the ones the calendar shows. Empty when the course has
+    no plan or the plan hasn't been placed yet; the schedule isn't read then."""
     plan = await get_plan(db, user_id=user_id, course_id=course_id)
-    if plan is None:
+    if plan is None or plan.start_date is None:
         return []
-    _, lessons = await _lessons(db, user_id=user_id, course_id=course_id)
-    if not lessons:
-        return []
-    load = await existing_load(db, user_id=user_id, start=today, today=today, exclude=course_source(course_id))
-    dates = lesson_dates(
-        plan, [lesson.weight for lesson in lessons], start=today, end=end_date(plan, today), load=load
+    tasks = await schedule.list_tasks_by_source(
+        db, user_id=user_id, source=course_source(course_id), today=today
     )
     return [
-        LessonDate(lesson_id=lesson.id, number=lesson.number, planned_date=day)
-        for lesson, day in zip(lessons, dates, strict=True)
+        LessonDate(
+            lesson_id=uuid.UUID(task.item_ref),
+            # place_into_schedule sets the sequence to the lesson number.
+            number=task.sequence,  # type: ignore[arg-type]
+            planned_date=task.planned_date,
+            status=task.status,
+        )
+        for task in tasks
     ]
 
 

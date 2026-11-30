@@ -1,5 +1,7 @@
 """Course builder (建课流程): one sentence + course settings -> questionnaire
--> knowledge map -> map check -> syllabus -> review and confirm.
+-> knowledge map -> map check -> syllabus -> review and confirm. Confirming
+places the course into the schedule in the same transaction: a course with
+a plan is done only once it is placed.
 
 A workflow over the course library and the course scheduler. Which step a
 build is at is never stored: it is computed from what the course library
@@ -15,7 +17,8 @@ Entries it calls:
 - course library: create_course, write_qa_pairs, check_knowledge_map,
   check_syllabus_with_map, write_knowledge_map, write_syllabus,
   confirm_course; get_course, get_knowledge_map;
-- course scheduler: save_plan, get_plan, preview, place_into_schedule.
+- course scheduler: save_plan, get_plan, place_into_schedule,
+  placed_lessons.
 
 This module is the only public entry.
 """
@@ -36,10 +39,9 @@ from services.course_builder.flow import (
     Launch,
     confirm,
     get_build,
-    place_into_schedule,
+    get_schedule,
     retry,
     save_answers,
-    schedule_preview,
     start_course,
 )
 from services.course_builder.runner import AI_CALL_LIMIT_S, LEASE_S, give_up, run
@@ -53,7 +55,7 @@ from services.course_builder.types import (
     QuestionnaireView,
     QuestionView,
     ScheduleChoice,
-    ScheduleStatus,
+    ScheduleView,
     StartCourse,
     Volume,
 )
@@ -81,16 +83,15 @@ __all__ = [
     "QuestionView",
     "QuestionnaireView",
     "ScheduleChoice",
-    "ScheduleStatus",
+    "ScheduleView",
     "StartCourse",
     "Volume",
     "confirm",
     "get_build",
+    "get_schedule",
     "give_up",
-    "place_into_schedule",
     "retry",
     "run",
     "save_answers",
-    "schedule_preview",
     "start_course",
 ]

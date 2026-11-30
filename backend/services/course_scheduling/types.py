@@ -6,6 +6,8 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field, model_validator
 
+from services.schedule import TaskStatus
+
 # Tasks this scheduler places carry SourceRef(kind=COURSE_SOURCE_KIND,
 # id=str(course_id)) and item_ref=str(lesson_id).
 COURSE_SOURCE_KIND = "course"
@@ -47,8 +49,9 @@ class SchedulePlan(BaseModel):
 
 
 class LessonDate(BaseModel):
-    """One lesson of a 试排 (preview) result."""
+    """One lesson's day in the schedule (查已排的日子)."""
 
     lesson_id: uuid.UUID
     number: int  # 第几课
     planned_date: date
+    status: TaskStatus

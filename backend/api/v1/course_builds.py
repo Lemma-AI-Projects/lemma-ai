@@ -1,5 +1,6 @@
 """Course builder endpoints (建课): start a course, poll its build, answer
-the questionnaire, retry, confirm, place into the schedule, preview.
+the questionnaire, retry, confirm (which places it into the schedule), and
+the course's schedule.
 
 AI steps run in Celery: starting, submitting a round and retrying answer 202
 and the page polls GET /courses/{courseId}/build (every ~2 s while running).
@@ -18,8 +19,8 @@ from core.security import CurrentUser, get_current_user
 from schemas.course_build import (
     AnswersIn,
     BuildOut,
+    CourseScheduleOut,
     CourseSummaryOut,
-    LessonDateOut,
     StartCourseIn,
 )
 from services import course_builder, course_library
@@ -41,9 +42,7 @@ def _http(error: BusinessError) -> HTTPException:
 
 
 def _out(view: course_builder.BuildView) -> BuildOut:
-    return BuildOut.model_validate(
-        {**view.model_dump(exclude={"schedule_status"}), "schedule": {"status": view.schedule_status}}
-    )
+    return BuildOut.model_validate(view.model_dump())
 
 
 @router.post("", response_model=BuildOut, status_code=status.HTTP_202_ACCEPTED)
@@ -146,8 +145,11 @@ async def confirm(
     current_user: CurrentUser = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> BuildOut:
-    """Confirm, then place into the schedule. A failed placement still
-    answers 200 with schedule.status pending (retry with POST .../schedule)."""
+    """Confirm and place into the schedule, as one whole: 200 with the build
+    (done), or the error with nothing changed — the course stays at review
+    and the page offers confirm again (409 resource_busy when the schedule
+    stayed locked past the wait limit). Confirming a done course again
+    changes nothing."""
     today = await local_today(db, user_id=current_user.id)
     try:
         view = await course_builder.confirm(db, user_id=current_user.id, course_id=course_id, today=today)
@@ -156,35 +158,20 @@ async def confirm(
     return _out(view)
 
 
-@router.post("/{course_id}/build/schedule", response_model=BuildOut)
-async def place_into_schedule(
+@router.get("/{course_id}/schedule", response_model=CourseScheduleOut)
+async def get_schedule(
     course_id: uuid.UUID,
     current_user: CurrentUser = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
-) -> BuildOut:
+) -> CourseScheduleOut:
+    """这门课的日程: the plan, the period, and each lesson's real day in the
+    schedule. Like the schedule reads it processes overdue tasks first and
+    answers 409 resource_busy when that is still running elsewhere."""
     today = await local_today(db, user_id=current_user.id)
     try:
-        view = await course_builder.place_into_schedule(
+        view = await course_builder.get_schedule(
             db, user_id=current_user.id, course_id=course_id, today=today
         )
     except BusinessError as error:
         raise _http(error) from error
-    return _out(view)
-
-
-@router.get("/{course_id}/schedule-preview", response_model=list[LessonDateOut])
-async def schedule_preview(
-    course_id: uuid.UUID,
-    current_user: CurrentUser = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
-) -> list[LessonDateOut]:
-    """试排: each lesson's day if the course were placed today. Empty without
-    a plan or a syllabus."""
-    today = await local_today(db, user_id=current_user.id)
-    try:
-        dates = await course_builder.schedule_preview(
-            db, user_id=current_user.id, course_id=course_id, today=today
-        )
-    except BusinessError as error:
-        raise _http(error) from error
-    return [LessonDateOut.model_validate(d) for d in dates]
+    return CourseScheduleOut.model_validate(view.model_dump())

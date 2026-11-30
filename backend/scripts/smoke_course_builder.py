@@ -33,6 +33,7 @@ import sys
 import time
 import uuid
 from collections import defaultdict
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -73,7 +74,7 @@ DOUBLE_DELIVERY = "the same run delivered twice at once"
 STARTED = time.monotonic()
 # Progress: sections done / sections in this mode (set in main).
 SECTIONS = {"done": 0, "total": 0}
-FAKE_SECTIONS = 13
+FAKE_SECTIONS = 15
 
 
 def elapsed() -> str:
@@ -217,6 +218,23 @@ async def course_tasks(user_id: uuid.UUID, course_id: uuid.UUID) -> int:
         ).scalar_one()
 
 
+async def task_days(user_id: uuid.UUID, course_id: uuid.UUID) -> list[str]:
+    """The course's task days in lesson order, as yyyy-MM-dd."""
+    async with AsyncSessionLocal() as db:
+        days = (
+            await db.execute(
+                select(ScheduleTask.planned_date)
+                .where(
+                    ScheduleTask.user_id == user_id,
+                    ScheduleTask.source_kind == "course",
+                    ScheduleTask.source_id == str(course_id),
+                )
+                .order_by(ScheduleTask.sequence)
+            )
+        ).scalars()
+        return [day.isoformat() for day in days]
+
+
 async def user_course_count(user_id: uuid.UUID) -> int:
     async with AsyncSessionLocal() as db:
         return (await db.execute(select(func.count()).select_from(Course).where(Course.user_id == user_id))).scalar_one()
@@ -261,8 +279,9 @@ async def xiao_lin(client: AsyncClient, fake: FakeAI, user_id: uuid.UUID, create
     course_id = uuid.UUID(build["courseId"])
     created.append(course_id)
     check((build["step"], build["status"]) == ("intake", "running"), f"starts at intake, running ({build['step']}, {build['status']})")
-    check(build["schedule"]["status"] == "pending", "a scheduled course starts with schedule pending")
     check(len(LAUNCH.queued) == 1, "one run launched after the commit")
+    view = (await client.get(f"/api/v1/courses/{course_id}/schedule")).json()
+    check(view == {"plan": WORKDAYS_1M, "periodStart": None, "periodEnd": None, "lessons": []}, f"GET schedule before confirming: the plan as sent, no lessons yet ({view})")
 
     fake.answer(AIUseCase.COURSE_INTAKE, s.intake_output("lin"))
     check(await LAUNCH.drain() == ["answer_round1"], "the run stops at round 1")
@@ -332,20 +351,29 @@ async def xiao_lin(client: AsyncClient, fake: FakeAI, user_id: uuid.UUID, create
     async with AsyncSessionLocal() as db:
         before_statements = STATEMENTS
         view = await course_builder.get_build(db, user_id=user_id, course_id=course_id)
-        check(STATEMENTS - before_statements == 3, f"get_build: {STATEMENTS - before_statements} statements")
+        check(STATEMENTS - before_statements == 2, f"get_build: {STATEMENTS - before_statements} statements")
     check((view.step, view.status) == ("review", "waiting_user"), "review, waiting_user")
 
-    preview = (await client.get(f"/api/v1/courses/{course_id}/schedule-preview")).json()
-    check(len(preview) == 7 and [p["number"] for p in preview] == list(range(1, 8)), "preview: 7 lessons with dates")
+    started = time.monotonic()
     response = await client.post(f"/api/v1/courses/{course_id}/build/confirm")
     build = response.json()
-    check(response.status_code == 200 and (build["step"], build["status"]) == ("done", "done"), "confirm: 200, done")
-    check(build["schedule"]["status"] == "placed", "placed into the schedule")
+    check(response.status_code == 200 and (build["step"], build["status"]) == ("done", "done"), f"confirm (with placing): 200, done ({time.monotonic() - started:.1f}s)")
+    check(set(build) == {"courseId", "step", "status", "error", "questionnaire", "updatedAt"}, "the build view has no schedule item any more")
     check(await course_tasks(user_id, course_id) == 7, "7 tasks in the schedule")
+    days = await task_days(user_id, course_id)
+    view = (await client.get(f"/api/v1/courses/{course_id}/schedule")).json()
+    lessons = view["lessons"]
+    check(
+        [x["number"] for x in lessons] == list(range(1, 8))
+        and [x["plannedDate"] for x in lessons] == days
+        and all(x["status"] == "todo" for x in lessons),
+        "GET schedule: the 7 lessons on the tasks' real days, all todo",
+    )
+    start = date.fromisoformat(view["periodStart"])
+    check(view["plan"] == WORKDAYS_1M and view["periodEnd"] == (start + timedelta(days=29)).isoformat(), "plan as sent; period from the placing day, 1 个月 = 30 days")
     response = await client.post(f"/api/v1/courses/{course_id}/build/confirm")
-    check(response.status_code == 200 and response.json()["schedule"]["status"] == "placed", "confirm again: 200, unchanged")
-    response = await client.post(f"/api/v1/courses/{course_id}/build/schedule")
-    check(response.status_code == 200 and await course_tasks(user_id, course_id) == 7, "place again: 200, still 7 tasks")
+    check(response.status_code == 200 and response.json()["step"] == "done", "confirm again: 200, done")
+    check(await course_tasks(user_id, course_id) == 7 and await task_days(user_id, course_id) == days, "confirm again: same 7 tasks on the same days")
     response = await client.post(f"/api/v1/courses/{course_id}/build/retry")
     check(response.status_code == 202 and response.json()["status"] == "done" and not LAUNCH.queued, "retry on a done build: nothing starts")
     response = await client.post("/api/v1/courses", json=body)
@@ -360,7 +388,8 @@ async def no_round1(client: AsyncClient, fake: FakeAI, created: list[uuid.UUID])
     response = await client.post("/api/v1/courses", json={"text": "想学高一物理，基础还行，喜欢多举例子"})
     course_id = uuid.UUID(response.json()["courseId"])
     created.append(course_id)
-    check(response.json()["schedule"]["status"] == "none", "no schedule: status none")
+    view = (await client.get(f"/api/v1/courses/{course_id}/schedule")).json()
+    check(view == {"plan": None, "periodStart": None, "periodEnd": None, "lessons": []}, "不排期: GET schedule has no plan")
     fake.answer(AIUseCase.COURSE_INTAKE, s.all_slots_written())
     fake.answer(AIUseCase.COURSE_FOLLOWUP, s.followup_output("lin"))
     check(await LAUNCH.drain() == ["answer_round2"], "one run: intake then followup, stops at round 2")
@@ -480,7 +509,14 @@ async def concurrency(client: AsyncClient, fake: FakeAI, created: list[uuid.UUID
     check((response.status_code, response.json().get("detail")) == (422, "deadline_not_after_today"), "422 deadline_not_after_today")
 
 
-async def schedule_lock_cases(client: AsyncClient, fake: FakeAI, user_id: uuid.UUID, created: list[uuid.UUID], course_c: uuid.UUID) -> None:
+async def schedule_lock_cases(
+    client: AsyncClient,
+    fake: FakeAI,
+    user_id: uuid.UUID,
+    created: list[uuid.UUID],
+    course_b: uuid.UUID,
+    course_c: uuid.UUID,
+) -> None:
     section("saving the plan fails at start: no course either")
     before = await user_course_count(user_id)
     async with HeldScheduleLock(user_id):
@@ -490,18 +526,52 @@ async def schedule_lock_cases(client: AsyncClient, fake: FakeAI, user_id: uuid.U
     check((response.status_code, response.json().get("detail")) == (409, "resource_busy"), f"409 resource_busy after {waited:.1f}s")
     check(await user_course_count(user_id) == before and not LAUNCH.queued, "no course, no run")
 
-    section("confirmed, but placing fails; then placed")
+    section("confirming while the schedule is busy: nothing changes")
     await client.put(round_url(str(course_c), 2), json=answers_body([("r2-1", "先学前两章")], True))
     queue_map_and_syllabus(fake)
     check(await LAUNCH.drain() == ["review"], "course C reaches review")
     async with HeldScheduleLock(user_id):
+        started = time.monotonic()
         response = await client.post(f"/api/v1/courses/{course_c}/build/confirm")
-    build = response.json()
-    check(response.status_code == 200 and build["step"] == "done" and build["schedule"]["status"] == "pending", "confirm: 200, done, schedule pending")
-    check(await course_tasks(user_id, course_c) == 0, "no task yet")
-    response = await client.post(f"/api/v1/courses/{course_c}/build/schedule")
-    check(response.status_code == 200 and response.json()["schedule"]["status"] == "placed", "retry placement: placed")
-    check(await course_tasks(user_id, course_c) == 7, "7 tasks")
+        waited = time.monotonic() - started
+    check((response.status_code, response.json().get("detail")) == (409, "resource_busy"), f"confirm: 409 resource_busy after {waited:.1f}s")
+    info = await course_info(user_id, course_c)
+    build = (await client.get(f"/api/v1/courses/{course_c}/build")).json()
+    check(info.confirmed_at is None and (build["step"], build["status"]) == ("review", "waiting_user"), "rolled back as a whole: not confirmed, still at review")
+    check(await course_tasks(user_id, course_c) == 0, "no task")
+
+    section("confirmed before this change, not placed: confirming again places it")
+    async with AsyncSessionLocal() as db:
+        await course_library.confirm_course(db, user_id=user_id, course_id=course_c)
+    build = (await client.get(f"/api/v1/courses/{course_c}/build")).json()
+    view = (await client.get(f"/api/v1/courses/{course_c}/schedule")).json()
+    two_weekends = {"weekdays": [5, 6], "period": "2w", "endDate": ""}
+    check(build["step"] == "done" and view["plan"] == two_weekends and view["lessons"] == [], "confirmed by the old code: done, a plan, no lessons")
+    started = time.monotonic()
+    responses = await asyncio.gather(
+        client.post(f"/api/v1/courses/{course_c}/build/confirm"),
+        client.post(f"/api/v1/courses/{course_c}/build/confirm"),
+    )
+    codes = sorted(r.status_code for r in responses)
+    busy = [r.json().get("detail") for r in responses if r.status_code == 409]
+    check(
+        200 in codes and set(codes) <= {200, 409} and set(busy) <= {"resource_busy"},
+        f"two pages confirm at once: {codes} ({time.monotonic() - started:.1f}s; a 409 is resource_busy on this slow link)",
+    )
+    check(await course_tasks(user_id, course_c) == 7, "placed once: 7 tasks")
+    view = (await client.get(f"/api/v1/courses/{course_c}/schedule")).json()
+    start = date.fromisoformat(view["periodStart"])
+    check(
+        [x["plannedDate"] for x in view["lessons"]] == await task_days(user_id, course_c)
+        and view["periodEnd"] == (start + timedelta(days=13)).isoformat(),
+        "GET schedule: the tasks' days; 2 周 = 14 days",
+    )
+
+    section("不排期: confirming is done at once")
+    response = await client.post(f"/api/v1/courses/{course_b}/build/confirm")
+    check(response.status_code == 200 and response.json()["step"] == "done", "confirm: 200, done")
+    view = (await client.get(f"/api/v1/courses/{course_b}/schedule")).json()
+    check(await course_tasks(user_id, course_b) == 0 and view == {"plan": None, "periodStart": None, "periodEnd": None, "lessons": []}, "no task, no plan")
 
 
 async def fake_smoke(client: AsyncClient, user_id: uuid.UUID, created: list[uuid.UUID]) -> None:
@@ -511,7 +581,7 @@ async def fake_smoke(client: AsyncClient, user_id: uuid.UUID, created: list[uuid
     course_b = await no_round1(client, fake, created)
     course_c = await failures(client, fake, user_id, created, course_b)
     await concurrency(client, fake, created)
-    await schedule_lock_cases(client, fake, user_id, created, course_c)
+    await schedule_lock_cases(client, fake, user_id, created, course_b, course_c)
     section("connections while a model answers")
     # Two runners of one run share this process during the double delivery:
     # one may be reading or writing while the other's model answers.
@@ -682,8 +752,11 @@ async def real_smoke(client: AsyncClient, user_id: uuid.UUID, created: list[uuid
         check(build["step"] == "review", f"the real build reaches review ({build['step']}, {build['status']})")
         if build["step"] == "review":
             response = await client.post(f"/api/v1/courses/{course_id}/build/confirm")
-            check(response.json()["schedule"]["status"] == "placed", "confirm: placed")
+            check(response.status_code == 200 and response.json()["step"] == "done", f"confirm (with placing): done ({response.status_code})")
             check(await course_tasks(user_id, course_id) == info.counts.lessons, f"{info.counts.lessons} tasks in the schedule")
+            view = (await client.get(f"/api/v1/courses/{course_id}/schedule")).json()
+            report["schedule"] = view
+            check(len(view["lessons"]) == info.counts.lessons, "GET schedule: every lesson has its day")
         async with AsyncSessionLocal() as db:
             ledger = (
                 await db.execute(

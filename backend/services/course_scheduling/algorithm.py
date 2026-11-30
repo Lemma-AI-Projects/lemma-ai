@@ -4,7 +4,7 @@ emptiest days to get each lesson's ideal day, then place whole lessons by
 dynamic programming, comparing (flatness, nearness) lexicographically. Pure
 and deterministic: no database, no clock, no AI.
 
-Used by preview, placement and replanning alike. Replacing the algorithm
+Used by placement and replanning alike. Replacing the algorithm
 means replacing plan_dates.
 
 Weights may be fractional (a half-finished lesson counts only what is left).

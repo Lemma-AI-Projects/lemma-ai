@@ -1,5 +1,5 @@
 """Schedule system smoke on the real database: the four actions, overdue
-processing, the three queries and endpoints, the source registry and locks.
+processing, the queries and endpoints, the source registry and locks.
 
 Run (from backend/), with a profile that has no schedule tasks and no
 processing record yet (the script refuses otherwise):
@@ -82,6 +82,7 @@ class FakeSource:
         self.fail_reconcile = False
         self.fail_replan = False
         self.seen_load: list[Any] = []
+        self.seen_by_source: list[Any] = []
 
     async def reconcile_progress(self, db: Any, *, user_id: uuid.UUID, source_id: str) -> list[ItemProgress]:
         LOG.append((self.label, "reconcile"))
@@ -98,6 +99,7 @@ class FakeSource:
         unfinished = [t for t in await sched.list_source_tasks(db, user_id=user_id, source=self.ref) if t.completed_at is None]
         moves = [TaskMove(item_ref=t.item_ref, planned_date=today) for t in unfinished if t.planned_date < today]
         await sched.move_tasks(db, user_id=user_id, source=self.ref, moves=moves)
+        self.seen_by_source = await sched.list_tasks_by_source(db, user_id=user_id, source=self.ref, today=today)
         if self.fail_replan:
             raise RuntimeError("replan failed after moving (smoke)")
 
@@ -292,6 +294,27 @@ async def overdue_rules(user_id: uuid.UUID, a: FakeSource, b: FakeSource) -> Non
         check(True, "same handler registers twice harmlessly; a different one for the kind is refused")
 
 
+async def by_source(user_id: uuid.UUID, a: FakeSource, b: FakeSource) -> None:
+    await clear_tasks(user_id)
+    await set_record(user_id, None)
+    LOG.clear()
+    await run(lambda db: sched.place_tasks(db, user_id=user_id, source=a.ref, tasks=[nt("a1", 1, d(30)), nt("a2", 2, d(31)), nt("a3", 3, d(35))]))
+    await run(lambda db: sched.place_tasks(db, user_id=user_id, source=b.ref, tasks=[nt("b1", 1, d(32))]))
+    await run(lambda db: sched.record_progress(db, user_id=user_id, source=a.ref, item_ref="a1", progress=1))
+
+    tasks = await run(lambda db: sched.list_tasks_by_source(db, user_id=user_id, source=a.ref, today=d(31)))
+    check([t.item_ref for t in tasks] == ["a1", "a2", "a3"] and all(t.source == a.ref for t in tasks), "按来源查任务: only this source's tasks, the finished one included, by sequence")
+    check([t.status for t in tasks] == ["done", "todo", "todo"], f"each with its status ({[t.status for t in tasks]})")
+    check(LOG == [("a", "reconcile"), ("b", "reconcile")] and await record_of(user_id) == d(31), f"the first query of the day processes overdue first ({LOG})")
+    await run(lambda db: sched.list_tasks_by_source(db, user_id=user_id, source=a.ref, today=d(31)))
+    check(len(LOG) == 2, "a second query of the same day does not process again")
+
+    tasks = await run(lambda db: sched.list_tasks_by_source(db, user_id=user_id, source=a.ref, today=d(33)))
+    check(LOG[2:] == [("a", "reconcile"), ("b", "reconcile"), ("a", "replan"), ("b", "replan")], f"a later day: each overdue source replanned once ({LOG[2:]})")
+    check([t.planned_date for t in tasks] == [d(30), d(33), d(35)] and [t.status for t in tasks] == ["done", "todo", "todo"], "the answer has the replanned day")
+    check([t.planned_date for t in a.seen_by_source] == [d(30), d(33), d(35)], "a replan calling it does not recurse and reads the moves made so far")
+
+
 async def locks(user_id: uuid.UUID, a: FakeSource) -> None:
     # A write waits for the holder, then runs.
     async with HolderSession() as holder:
@@ -424,6 +447,7 @@ async def main() -> int:
     try:
         await ledger_actions(user_id, a, b)
         await overdue_rules(user_id, a, b)
+        await by_source(user_id, a, b)
         await locks(user_id, a)
         await endpoints(user_id, a)
     finally:

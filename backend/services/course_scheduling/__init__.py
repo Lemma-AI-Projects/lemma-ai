@@ -19,7 +19,7 @@ from services.course_scheduling.errors import (
 from services.course_scheduling.plans import get_plan, save_plan
 from services.course_scheduling.scheduler import (
     place_into_schedule,
-    preview,
+    placed_lessons,
     withdraw_course_tasks,
 )
 from services.course_scheduling.source import register_as_schedule_source
@@ -44,7 +44,7 @@ __all__ = [
     "Weekday",
     "get_plan",
     "place_into_schedule",
-    "preview",
+    "placed_lessons",
     "register_as_schedule_source",
     "save_plan",
     "withdraw_course_tasks",

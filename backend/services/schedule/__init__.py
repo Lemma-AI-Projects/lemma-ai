@@ -5,8 +5,9 @@ courses: tasks point back to their source with opaque strings.
 Two layers inside:
 - schedule book (日程本: ledger.py, ordering.py) — the four actions;
 - rules layer (rules.py, sources.py, derived.py) — overdue processing, the
-  three queries, the source registry and the comfort load. The schedule book
-  never imports the rules layer.
+  queries (today's list, tasks and load by date, tasks of one source), the
+  source registry and the comfort load. The schedule book never imports the
+  rules layer.
 
 This module is the only public entry. Code outside the package imports from
 here and never touches models/schedule_*.py directly. Reads by date range go
@@ -33,7 +34,13 @@ from services.schedule.ledger import (
     record_progress,
     withdraw_tasks,
 )
-from services.schedule.rules import comfort_load, list_tasks, load_by_day, today_list
+from services.schedule.rules import (
+    comfort_load,
+    list_tasks,
+    list_tasks_by_source,
+    load_by_day,
+    today_list,
+)
 from services.schedule.sources import register_source
 from services.schedule.types import (
     DayLoad,
@@ -68,6 +75,7 @@ __all__ = [
     "comfort_load",
     "list_source_tasks",
     "list_tasks",
+    "list_tasks_by_source",
     "load_by_day",
     "lock_user_schedule",
     "move_tasks",

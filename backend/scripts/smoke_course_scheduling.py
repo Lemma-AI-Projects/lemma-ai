@@ -140,10 +140,9 @@ async def xiao_lin(user_id: uuid.UUID, created: list[uuid.UUID]) -> None:
         plan = await course_scheduling.get_plan(db, user_id=user_id, course_id=lin_id)
         check(plan is not None and plan.period == "one_month" and plan.start_date is None and plan.end_date is None, "1 存排期计划: replaced before placement; start and end empty")
 
-        preview = await measured("preview", course_scheduling.preview(db, user_id=user_id, course_id=lin_id, today=d(0)))
-        check(offsets([p.planned_date for p in preview]) == expected["lin_plan"]["days"] and [p.number for p in preview] == list(range(1, 8)), f"2 试排 on the unconfirmed syllabus matches the doc ({offsets([p.planned_date for p in preview])})")
-        check(await course_tasks(user_id, lin_id) == [], "试排 wrote no task")
         await expect_code("course_not_confirmed", course_scheduling.place_into_schedule(db, user_id=user_id, course_id=lin_id, today=d(0)), "排进日程 before confirm")
+        placed = await course_scheduling.placed_lessons(db, user_id=user_id, course_id=lin_id, today=d(0))
+        check(placed == [] and await course_tasks(user_id, lin_id) == [], "2 before placement: 查已排的日子 is empty, no task")
         await course_library.confirm_course(db, user_id=user_id, course_id=lin_id)
 
         math_days = sorted(int(k) for k in expected["math_load"])
@@ -151,8 +150,6 @@ async def xiao_lin(user_id: uuid.UUID, created: list[uuid.UUID]) -> None:
             db, user_id=user_id, source=MathSource.ref,
             tasks=[NewTask(item_ref=f"math-{i}", title=f"数学第 {i} 课", weight=3, sequence=i, planned_date=d(day)) for i, day in enumerate(math_days, start=1)],
         )
-        preview = await course_scheduling.preview(db, user_id=user_id, course_id=lin_id, today=d(0))
-        check(offsets([p.planned_date for p in preview]) == expected["with_math_one_month"]["days"], "试排 with the maths course's load matches the doc")
 
         await measured("place_into_schedule", course_scheduling.place_into_schedule(db, user_id=user_id, course_id=lin_id, today=d(0)))
     tasks = await course_tasks(user_id, lin_id)
@@ -170,6 +167,15 @@ async def xiao_lin(user_id: uuid.UUID, created: list[uuid.UUID]) -> None:
     )
     check(tasks[1].title == f"{tree.name} · 第 2 课 速度与图像" and all(t.overdue_policy == "replan_by_source" for t in tasks), "task titles and overdue policy")
     check(plan.start_date == d(0) and plan.end_date == d(29), "plan start = placement day, end = start + 29")
+    async with AsyncSessionLocal() as db:
+        placed = await measured("placed_lessons", course_scheduling.placed_lessons(db, user_id=user_id, course_id=lin_id, today=d(0)))
+    check(
+        [p.lesson_id for p in placed] == [l.id for l in lessons]
+        and [p.number for p in placed] == list(range(1, 8))
+        and [p.planned_date for p in placed] == [t.planned_date for t in tasks]
+        and all(p.status == "todo" for p in placed),
+        "查已排的日子: the 7 lessons with the tasks' days, all todo",
+    )
 
     async with AsyncSessionLocal() as db:
         await course_scheduling.place_into_schedule(db, user_id=user_id, course_id=lin_id, today=d(1))
@@ -191,7 +197,14 @@ async def xiao_lin(user_id: uuid.UUID, created: list[uuid.UUID]) -> None:
     )
     async with AsyncSessionLocal() as db:
         math_days_after = [t.planned_date for t in await schedule.list_source_tasks(db, user_id=user_id, source=MathSource.ref)]
+        placed = await course_scheduling.placed_lessons(db, user_id=user_id, course_id=lin_id, today=d(5))
     check(offsets(math_days_after) == math_days, "maths tasks untouched")
+    check(
+        [p.planned_date for p in placed] == [t.planned_date for t in after]
+        and placed[0].status == "done"
+        and placed[1].planned_date == d(7),
+        f"查已排的日子 on Saturday: lesson 1 done, lesson 2 on next Monday ({[(p.number, offsets([p.planned_date])[0], p.status) for p in placed[:2]]})",
+    )
 
     async with AsyncSessionLocal() as db:
         await measured("delete_course (with withdraw)", course_deletion.delete_course(db, user_id=user_id, course_id=lin_id))
@@ -205,7 +218,7 @@ async def no_plan(user_id: uuid.UUID, created: list[uuid.UUID]) -> None:
     course_id = await build_course(user_id, small=True)
     created.append(course_id)
     async with AsyncSessionLocal() as db:
-        check(await course_scheduling.preview(db, user_id=user_id, course_id=course_id, today=d(5)) == [], "no plan: 试排 is empty")
+        check(await course_scheduling.placed_lessons(db, user_id=user_id, course_id=course_id, today=d(5)) == [], "no plan: 查已排的日子 is empty")
         await course_scheduling.place_into_schedule(db, user_id=user_id, course_id=course_id, today=d(5))
     check(await course_tasks(user_id, course_id) == [], "no plan: 排进日程 does nothing")
 

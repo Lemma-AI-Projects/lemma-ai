@@ -14,6 +14,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, Field, StringConstraints, field_validator
 
 from services.course_library import KnowledgeMapInput
+from services.course_scheduling import LessonDate
 
 Volume = Literal["light", "medium", "deep"]  # 轻度 / 中度 / 深度
 
@@ -114,7 +115,6 @@ BuildStep = Literal[
 ]
 BuildStatus = Literal["running", "waiting_user", "failed", "done"]
 RunStatus = Literal["idle", "running", "failed"]
-ScheduleStatus = Literal["none", "pending", "placed"]
 
 
 @dataclass(frozen=True)
@@ -168,8 +168,17 @@ class BuildView(BaseModel):
     status: BuildStatus
     error: BuildError | None
     questionnaire: QuestionnaireView | None  # only on the two answering steps
-    schedule_status: ScheduleStatus
     updated_at: datetime
+
+
+class ScheduleView(BaseModel):
+    """这门课的日程: the plan as the page sent it (None = 不排期), the period
+    fixed when it was placed, and each lesson's day in the schedule."""
+
+    plan: ScheduleChoice | None
+    period_start: date | None  # 开始日; None until placed
+    period_end: date | None  # 结束日; None until placed, and for 不限
+    lessons: list[LessonDate]  # finished ones included; empty until placed
 
 
 # ---------- what the AI hands back (text stripped) ----------

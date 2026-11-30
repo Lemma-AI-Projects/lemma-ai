@@ -76,10 +76,6 @@ class QuestionnaireOut(_Wire):
     questions: list[QuestionOut]
 
 
-class ScheduleStateOut(_Wire):
-    status: Literal["none", "pending", "placed"]
-
-
 class BuildOut(_Wire):
     """建课状态. Poll every ~2 s while status is running."""
 
@@ -98,14 +94,35 @@ class BuildOut(_Wire):
     status: Literal["running", "waiting_user", "failed", "done"]
     error: BuildErrorOut | None
     questionnaire: QuestionnaireOut | None  # only on the two answering steps
-    schedule: ScheduleStateOut
     updated_at: datetime
 
 
+class SchedulePlanOut(_Wire):
+    """The plan in the same shape as POST /courses' schedule."""
+
+    weekdays: list[int]
+    period: Literal["none", "2w", "1m", "date"]
+    end_date: str  # 截止日 (yyyy-MM-dd) for 'date', otherwise ''
+
+
 class LessonDateOut(_Wire):
+    """One lesson's day in the schedule."""
+
     lesson_id: uuid.UUID
-    number: int
+    number: int  # 第几课
     planned_date: date
+    status: Literal["done", "overdue", "todo"]
+
+
+class CourseScheduleOut(_Wire):
+    """这门课的日程. Before the course is placed (it is placed when confirmed)
+    the plan is there and lessons are empty; without a plan (不排期)
+    everything is null / empty."""
+
+    plan: SchedulePlanOut | None
+    period_start: date | None  # 开始日: the day it was placed
+    period_end: date | None  # 结束日 of the period (2 周 / 1 个月 from the start, or the 截止日); null for 不限
+    lessons: list[LessonDateOut]  # every lesson, finished ones included, in lesson order
 
 
 class CourseCountsOut(_Wire):

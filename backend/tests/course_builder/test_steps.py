@@ -7,7 +7,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from services.course_builder.steps import current_step, page_status, schedule_status
+from services.course_builder.steps import current_step, page_status
 from services.course_builder.types import Facts, RunState
 
 NOTHING = Facts(
@@ -72,9 +72,3 @@ def run(status: str, *, lease: timedelta | None = None, code: str | None = None)
 )
 def test_page_status(step: str, state: RunState, expected: tuple[str, str | None]) -> None:
     assert page_status(step, state, now=NOW) == expected  # type: ignore[arg-type]
-
-
-def test_schedule_status() -> None:
-    assert schedule_status(False, False) == "none"
-    assert schedule_status(True, False) == "pending"
-    assert schedule_status(True, True) == "placed"
