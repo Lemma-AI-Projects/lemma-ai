@@ -3,7 +3,7 @@ import { lazy, type ComponentType, type LazyExoticComponent } from 'react'
 // 档案里存了哪些组件。每个组件定稿时，把它当时的整个调试页（页面、全部候选方案、示例数据）
 // 原样存进 archive/<id>/，在这里登记一项。选中的和没选中的方案都在那一页里，原来的切换开关也在。
 export interface ArchiveEntry {
-  // 目录名，也是网址：/archive/<id>。
+  // 网址：/archive/<id>。一般就是目录名；一个目录里存了两页时（输入框），每一页各登记一项。
   id: string
   title: string
   // 存档的日期（yyyy-MM-dd）。页面看到的就是这一天的样子，之后不再更新。
@@ -34,6 +34,30 @@ export const ARCHIVE_ENTRIES: ArchiveEntry[] = [
     Page: lazy(() =>
       import('./schedule/pages/ScheduleSandboxPage').then((module) => ({
         default: module.ScheduleSandboxPage,
+      }))
+    ),
+  },
+  // 输入框的两页存在同一个目录（archive/composer/）里，用的是同一份代码：
+  // 一页把所有候选样式排开，一页是选定的样式放进首页之后的样子。
+  {
+    id: 'composer',
+    title: '输入框',
+    archivedOn: '2026-11-30',
+    formerRoute: '/sandbox/composer',
+    Page: lazy(() =>
+      import('./composer/pages/ComposerSandboxPage').then((module) => ({
+        default: module.ComposerSandboxPage,
+      }))
+    ),
+  },
+  {
+    id: 'composer-home',
+    title: '输入框（首页预览）',
+    archivedOn: '2026-11-30',
+    formerRoute: '/sandbox/home',
+    Page: lazy(() =>
+      import('./composer/pages/HomeSandboxPage').then((module) => ({
+        default: module.HomeSandboxPage,
       }))
     ),
   },

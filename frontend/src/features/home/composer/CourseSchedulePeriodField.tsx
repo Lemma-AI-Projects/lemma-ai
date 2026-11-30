@@ -2,7 +2,6 @@ import { useId } from 'react'
 import { ToggleGroup as ToggleGroupPrimitive } from 'radix-ui'
 
 import {
-  COMPOSER_MENU_LABEL_CLASS_NAME,
   COMPOSER_PANEL_FIELD_CLASS_NAME,
   COMPOSER_PANEL_IDLE_HOVER_CLASS_NAME,
   COMPOSER_PANEL_LABEL_CLASS_NAME,
@@ -16,69 +15,25 @@ import {
 } from '@/features/home/composer/courseSchedule'
 import { cn } from '@/lib/utils'
 
-// - track：直接放在白色菜单里，一条浅灰轨道加白色选中块；
-// - chips：放在面板里，四个等宽的胶囊，选中的变成白片（与 WeekdayPicker 的 chips 配套）。
-export type CourseSchedulePeriodFieldAppearance = 'track' | 'chips'
-
-const APPEARANCE_CLASS_NAMES: Record<
-  CourseSchedulePeriodFieldAppearance,
-  {
-    label: string
-    body: string
-    group: string
-    item: string
-    itemSelected: string
-    itemIdle: string
-    // 截止日胶囊：和上面选项的间距，加上它在这种底色上的填充或描边。
-    datePicker: string
-  }
-> = {
-  track: {
-    label: COMPOSER_MENU_LABEL_CLASS_NAME,
-    body: 'px-2',
-    group: 'rounded-full bg-zinc-200/60 p-[3px]',
-    item: 'h-[22px]',
-    itemSelected: 'bg-white',
-    itemIdle: '',
-    // 菜单本身是白的，胶囊没法再用白色填充，所以只描一圈边。
-    datePicker:
-      'mt-2 ring-1 ring-zinc-300/80 ring-inset hover:bg-zinc-200/50 hover:ring-zinc-300 data-[state=open]:bg-zinc-200/50 data-[state=open]:ring-zinc-300',
-  },
-  chips: {
-    label: COMPOSER_PANEL_LABEL_CLASS_NAME,
-    body: '',
-    group: 'gap-1',
-    item: 'h-7',
-    itemSelected: COMPOSER_PANEL_SELECTED_CLASS_NAME,
-    itemIdle: COMPOSER_PANEL_IDLE_HOVER_CLASS_NAME,
-    datePicker: cn('mt-2', COMPOSER_PANEL_FIELD_CLASS_NAME),
-  },
-}
-
-// 排期菜单里的「周期」一栏：这门课一共排多久；选「到某天」时多出一枚选截止日的胶囊。
-// 五种排期菜单共用，只在已经选了学习日之后出现。
+// 排期面板里的「周期」一栏：这门课一共排多久；选「到某天」时多出一枚选截止日的胶囊。
+// 四个等宽的胶囊，选中的变成白片（与 WeekdayPicker 配套）。
 export function CourseSchedulePeriodField({
-  appearance = 'track',
-  className,
   onValueChange,
   value,
 }: {
-  appearance?: CourseSchedulePeriodFieldAppearance
-  className?: string
   onValueChange: (value: CourseSchedule) => void
   value: CourseSchedule
 }) {
   const labelId = useId()
   const dateErrorId = useId()
   const isEndDatePast = isCourseScheduleEndDatePast(value)
-  const classNames = APPEARANCE_CLASS_NAMES[appearance]
 
   return (
-    <div className={className}>
-      <p id={labelId} className={classNames.label}>
+    <div>
+      <p id={labelId} className={COMPOSER_PANEL_LABEL_CLASS_NAME}>
         周期
       </p>
-      <div className={classNames.body}>
+      <div>
         <ToggleGroupPrimitive.Root
           type="single"
           value={value.period}
@@ -91,18 +46,20 @@ export function CourseSchedulePeriodField({
             }
           }}
           aria-labelledby={labelId}
-          className={cn('flex w-full', classNames.group)}
+          className="flex w-full gap-1"
         >
           {COURSE_SCHEDULE_PERIOD_OPTIONS.map((option) => (
             <ToggleGroupPrimitive.Item
               key={option.value}
               value={option.value}
               className={cn(
-                'min-w-0 flex-1 rounded-full text-xs whitespace-nowrap outline-none transition-colors focus-visible:ring-2 focus-visible:ring-zinc-300',
-                classNames.item,
+                'h-7 min-w-0 flex-1 rounded-full text-xs whitespace-nowrap outline-none transition-colors focus-visible:ring-2 focus-visible:ring-zinc-300',
                 value.period === option.value
-                  ? cn('font-medium text-zinc-950', classNames.itemSelected)
-                  : cn('text-zinc-500 hover:text-zinc-900', classNames.itemIdle)
+                  ? cn('font-medium text-zinc-950', COMPOSER_PANEL_SELECTED_CLASS_NAME)
+                  : cn(
+                      'text-zinc-500 hover:text-zinc-900',
+                      COMPOSER_PANEL_IDLE_HOVER_CLASS_NAME
+                    )
               )}
             >
               {option.label}
@@ -116,7 +73,8 @@ export function CourseSchedulePeriodField({
             onValueChange={(endDate) => onValueChange({ ...value, endDate })}
             invalid={isEndDatePast}
             aria-describedby={isEndDatePast ? dateErrorId : undefined}
-            className={classNames.datePicker}
+            // 截止日胶囊：和上面的选项隔开一点，和选中项同一种白色填充。
+            className={cn('mt-2', COMPOSER_PANEL_FIELD_CLASS_NAME)}
           />
         )}
         {isEndDatePast && (

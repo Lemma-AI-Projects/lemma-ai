@@ -46,17 +46,14 @@ export function ComposerAttachTrigger({
 }
 
 // 菜单里的一份资料：点一下附上，再点一下取消；已经附上的右边有一个对勾。
-// - `showIcon`：不同来源的资料混在一个列表里时，用图标区分来源；
-// - `active`：键盘选中的那一行。
+// `showIcon`：不同来源的资料混在一个列表里时，用图标区分来源。
 export function ComposerAttachItemRow({
-  active = false,
   attached,
   attachment,
   className,
   showIcon = false,
   ...props
 }: ComponentProps<'button'> & {
-  active?: boolean
   attached: boolean
   attachment: ComposerAttachment
   showIcon?: boolean
@@ -66,7 +63,7 @@ export function ComposerAttachItemRow({
       type="button"
       aria-pressed={attached}
       {...props}
-      className={cn(COMPOSER_MENU_ROW_CLASS_NAME, active && 'bg-accent', className)}
+      className={cn(COMPOSER_MENU_ROW_CLASS_NAME, className)}
     >
       {showIcon && (
         <ComposerAttachmentIcon
@@ -87,7 +84,7 @@ export function ComposerAttachEmptyRow() {
   )
 }
 
-// 可以上下滚动的一栏，不显示滚动条；高度由 `className` 给（固定高度或最大高度都行）。
+// 可以上下滚动的一栏，不显示滚动条；高度由 `className` 给。
 // 调用方把高度定成「整数行加半行」，最后露出的半行就是「下面还有」的提示。
 export function ComposerAttachScrollArea({
   children,

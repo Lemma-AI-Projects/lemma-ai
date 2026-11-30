@@ -1,8 +1,4 @@
-// 下巴弹层里和 InputMenu 保持一致的两种基础样式，供用 Popover 自绘的菜单复用。
-
-// 菜单小标题（与 InputMenuLabel 相同）。
-export const COMPOSER_MENU_LABEL_CLASS_NAME =
-  'px-2 py-1 text-[11px] font-medium text-muted-foreground'
+// 输入框的几个弹层共用的样式，供用 Popover 自绘的菜单复用。
 
 // 菜单行（与 InputMenuItem 相同的尺寸和悬停底色）。
 export const COMPOSER_MENU_ROW_CLASS_NAME =

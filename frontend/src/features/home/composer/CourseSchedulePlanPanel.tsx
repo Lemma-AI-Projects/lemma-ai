@@ -40,17 +40,12 @@ export function CourseSchedulePlanPanel({
           学习日
         </p>
         <WeekdayPicker
-          appearance="chips"
           aria-labelledby={weekdaysLabelId}
           value={value.weekdays}
           onValueChange={(weekdays) => onValueChange({ ...value, weekdays })}
         />
       </div>
-      <CourseSchedulePeriodField
-        appearance="chips"
-        value={value}
-        onValueChange={onValueChange}
-      />
+      <CourseSchedulePeriodField value={value} onValueChange={onValueChange} />
     </div>
   )
 }

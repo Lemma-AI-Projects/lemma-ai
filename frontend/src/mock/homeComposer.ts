@@ -1,17 +1,11 @@
-// 输入框 Sandbox 用的示例数据：今日任务、学习空间和可以附上的资料都还没有接后端。
-export const composerTodayTasks = [
-  { id: 'today-1', title: '特征值分解', progress: 25 },
-  { id: 'today-2', title: '分部积分小测', progress: 40 },
-  { id: 'today-3', title: 'Python 第 5 章练习', progress: 0 },
-  { id: 'today-4', title: '英语晨读', progress: 100 },
-]
-
+// 首页输入框用的示例数据：学习空间和可以附上的资料都还没有接后端。
+// （今日任务不在这里：首页和日程页读的是同一份日程数据。）
 export const composerSpaces = [
   { id: 'space-1', name: '高一上' },
   { id: 'space-2', name: '竞赛准备' },
 ]
 
-// 可以附到对话上的平台资料，按来源分开。条目故意放得多一些，用来看列表滚动和搜索。
+// 可以附到对话上的平台资料，按来源分开。
 function attachmentItems(prefix: string, titles: string[]) {
   return titles.map((title, index) => ({ id: `${prefix}-${index + 1}`, title }))
 }

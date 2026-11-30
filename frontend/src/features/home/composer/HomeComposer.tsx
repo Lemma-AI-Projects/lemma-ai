@@ -9,13 +9,9 @@ import {
 
 import { InputMenu } from '@/components/InputMenu'
 import { Button } from '@/components/ui/button'
-import {
-  ComposerAttachMenu,
-  type ComposerAttachMenuVariant,
-} from '@/features/home/composer/ComposerAttachMenu'
+import { ComposerAttachMenu } from '@/features/home/composer/ComposerAttachMenu'
 import { ComposerAttachmentChips } from '@/features/home/composer/ComposerAttachmentChips'
 import {
-  type ComposerAttachSearchLayout,
   type ComposerAttachment,
   type ComposerAttachmentLibrary,
 } from '@/features/home/composer/composerAttachments'
@@ -26,21 +22,14 @@ import {
 } from '@/features/home/composer/ComposerModeSwitch'
 import {
   ComposerTodayButton,
-  type ComposerTodayButtonAppearance,
   type ComposerTodayTask,
 } from '@/features/home/composer/ComposerTodayButton'
-import {
-  CourseScheduleMenu,
-  type CourseScheduleMenuVariant,
-} from '@/features/home/composer/CourseScheduleMenu'
+import { CourseScheduleMenu } from '@/features/home/composer/CourseScheduleMenu'
 import {
   CourseSpaceMenu,
   type ComposerSpace,
 } from '@/features/home/composer/CourseSpaceMenu'
-import {
-  CourseVolumeMenu,
-  type CourseVolumeMenuVariant,
-} from '@/features/home/composer/CourseVolumeMenu'
+import { CourseVolumeMenu } from '@/features/home/composer/CourseVolumeMenu'
 import {
   DEFAULT_COURSE_SCHEDULE,
   type CourseSchedule,
@@ -51,10 +40,7 @@ import {
 } from '@/features/home/composer/courseVolume'
 import { cn } from '@/lib/utils'
 
-// 课程体量入口的候选样式，每一种长什么样见 CourseVolumeMenu.tsx。
-export type HomeComposerVolumeControl = CourseVolumeMenuVariant
-
-// 聊天模式的设置行与现有首页输入框保持一致：三个入口的菜单内容都还没有设计，先留空面板。
+// 聊天模式的设置行：三个入口的菜单内容都还没有设计，先留空面板。
 const CHAT_SETTING_ITEMS: { label: string; icon: LucideIcon }[] = [
   { label: '未使用插件', icon: Puzzle },
   { label: '联网搜索未启用', icon: Globe2 },
@@ -72,35 +58,24 @@ const MODE_COPY: Record<ComposerMode, { placeholder: string; inputLabel: string 
   },
 }
 
-// 新版首页输入框：上方一条肩线（今日 + 模式）；下面一整块浅灰托盘从四周包住输入卡，
-// 课程设置胶囊排在托盘底部。
-// 目前只在输入框 Sandbox 里陈列；自由课程的后端契约落地前，课程设置只保存在本地状态。
-// `volumeControl`、`scheduleMenu`、`todayButton` 和 `attachMenu` 是供 Sandbox 对比的候选样式开关；
-// `attachMenu` 还没选定，不传时是原来的加号菜单。
+// 首页输入框：上方一条肩线（今日 + 模式）；下面一整块浅灰托盘从四周包住输入卡，
+// 课程设置胶囊（体量、排期、空间）排在托盘底部。
+// 自由课程的建课流程接上之前，课程设置和附上的资料只保存在本地状态，发送时只交出文字。
 export function HomeComposer({
-  attachMenu = 'legacy',
-  attachSearchLayout,
   attachmentLibrary,
   className,
   onSend,
-  scheduleMenu,
   spaces,
-  todayButton,
   todayTasks,
-  volumeControl,
 }: {
-  attachMenu?: ComposerAttachMenuVariant
-  // 分栏面板里搜索框的候选样式，只对 `attachMenu="panes"` 生效。
-  attachSearchLayout?: ComposerAttachSearchLayout
   // 用户在平台里可以附到对话上的资料（课程、练习、日程、知识库）。
   attachmentLibrary: ComposerAttachmentLibrary
   className?: string
-  onSend?: (text: string) => void
-  scheduleMenu: CourseScheduleMenuVariant
+  onSend: (text: string) => void
+  // 可以把课程放进去的学习空间。
   spaces: ComposerSpace[]
-  todayButton: ComposerTodayButtonAppearance
+  // 今天的任务，左上角的「今日」入口用。
   todayTasks: ComposerTodayTask[]
-  volumeControl: HomeComposerVolumeControl
 }) {
   const [mode, setMode] = useState<ComposerMode>('course')
   const [text, setText] = useState('')
@@ -135,7 +110,7 @@ export function HomeComposer({
     if (!trimmed) {
       return
     }
-    onSend?.(trimmed)
+    onSend(trimmed)
     setText('')
     setAttachments([])
   }
@@ -151,7 +126,7 @@ export function HomeComposer({
   return (
     <div className={cn('relative', className)}>
       <div className="mb-4 flex flex-wrap items-center justify-between gap-x-3 gap-y-2 px-2.5">
-        <ComposerTodayButton appearance={todayButton} tasks={todayTasks} />
+        <ComposerTodayButton tasks={todayTasks} />
         <ComposerModeSwitch value={mode} onValueChange={setMode} className="ml-auto" />
       </div>
 
@@ -177,8 +152,6 @@ export function HomeComposer({
           <div className="flex items-center gap-2 px-4 pt-1 pb-4">
             <div className="mb-[-5px] ml-[-3px] flex items-center">
               <ComposerAttachMenu
-                variant={attachMenu}
-                searchLayout={attachSearchLayout}
                 attachments={attachments}
                 library={attachmentLibrary}
                 onToggle={toggleAttachment}
@@ -210,16 +183,8 @@ export function HomeComposer({
         <div className="flex flex-wrap items-center gap-1.5 px-2 pt-[9px] pb-px">
           {mode === 'course' ? (
             <>
-              <CourseVolumeMenu
-                variant={volumeControl}
-                value={volume}
-                onValueChange={setVolume}
-              />
-              <CourseScheduleMenu
-                variant={scheduleMenu}
-                value={schedule}
-                onValueChange={setSchedule}
-              />
+              <CourseVolumeMenu value={volume} onValueChange={setVolume} />
+              <CourseScheduleMenu value={schedule} onValueChange={setSchedule} />
               <CourseSpaceMenu
                 spaces={spaces}
                 value={spaceId}

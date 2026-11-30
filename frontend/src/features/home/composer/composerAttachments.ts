@@ -48,28 +48,20 @@ export const COMPOSER_LIBRARY_KIND_ICONS: Record<ComposerLibraryKind, LucideIcon
   knowledge: LibraryBig,
 }
 
-// 几种平台资料的名字和图标；数组顺序就是各个菜单里的排列顺序。
-// `short` 是空间紧张时用的短名字。
+// 几种平台资料的名字和图标；数组顺序就是加号菜单里的排列顺序。
 export const COMPOSER_LIBRARY_KINDS: {
   kind: ComposerLibraryKind
   label: string
-  short: string
   Icon: LucideIcon
 }[] = [
-  { kind: 'course', label: '课程', short: '课程', Icon: COMPOSER_LIBRARY_KIND_ICONS.course },
+  { kind: 'course', label: '课程', Icon: COMPOSER_LIBRARY_KIND_ICONS.course },
   {
     kind: 'question-set',
     label: '练习与试卷',
-    short: '练习',
     Icon: COMPOSER_LIBRARY_KIND_ICONS['question-set'],
   },
-  { kind: 'schedule', label: '日程', short: '日程', Icon: COMPOSER_LIBRARY_KIND_ICONS.schedule },
-  {
-    kind: 'knowledge',
-    label: '知识库',
-    short: '知识库',
-    Icon: COMPOSER_LIBRARY_KIND_ICONS.knowledge,
-  },
+  { kind: 'schedule', label: '日程', Icon: COMPOSER_LIBRARY_KIND_ICONS.schedule },
+  { kind: 'knowledge', label: '知识库', Icon: COMPOSER_LIBRARY_KIND_ICONS.knowledge },
 ]
 
 // 某一种来源下可以附上的资料。id 带上来源前缀，不同来源之间不会撞。
@@ -82,26 +74,4 @@ export function listLibraryAttachments(
     kind,
     title: item.title,
   }))
-}
-
-// 分栏面板里，搜索框和下面两栏怎么分开（候选样式，说明见 ComposerAttachPanesPanel）。
-export type ComposerAttachSearchLayout =
-  | 'plain'
-  | 'field'
-  | 'column'
-  | 'column-field'
-  | 'band'
-
-// 每一种加号菜单都拿到同样的东西。
-export interface ComposerAttachMenuProps {
-  attachments: ComposerAttachment[]
-  library: ComposerAttachmentLibrary
-  // 直接交来一批文件（比如拖进来的）。
-  onAddFiles: (files: File[]) => void
-  // 打开系统的选文件窗口。
-  onPickFiles: () => void
-  // 附上一份平台资料；已经附上的再点一次就是取消。
-  onToggle: (attachment: ComposerAttachment) => void
-  // 只有分栏面板用。
-  searchLayout?: ComposerAttachSearchLayout
 }
