@@ -61,4 +61,16 @@ export const ARCHIVE_ENTRIES: ArchiveEntry[] = [
       }))
     ),
   },
+  // 这一页里没有被采纳的设计，整页存档。
+  {
+    id: 'chat',
+    title: 'Chat Sandbox',
+    archivedOn: '2026-11-30',
+    formerRoute: '/sandbox/chat',
+    Page: lazy(() =>
+      import('./chat/pages/ChatSandboxPage').then((module) => ({
+        default: module.ChatSandboxPage,
+      }))
+    ),
+  },
 ]

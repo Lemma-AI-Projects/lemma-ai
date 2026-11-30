@@ -1,20 +1,20 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 
-import { ConversationLayout } from '@/features/conversation/ConversationLayout'
-import { ConversationMessageList } from '@/features/conversation/ConversationMessageList'
-import { ConversationMoreMenu } from '@/features/conversation/ConversationMoreMenu'
+import { ConversationLayout } from '@/archive/chat/features/conversation/ConversationLayout'
+import { ConversationMessageList } from '@/archive/chat/features/conversation/ConversationMessageList'
+import { ConversationMoreMenu } from '@/archive/chat/features/conversation/ConversationMoreMenu'
 import {
   ConversationToolShell,
   type QuestionnaireAnswers,
-} from '@/features/conversation/ConversationToolShell'
+} from '@/archive/chat/features/conversation/ConversationToolShell'
 import {
   createConversationTurns,
   type ConversationSourceMessage,
-} from '@/features/conversation/createConversationTurns'
+} from '@/archive/chat/features/conversation/createConversationTurns'
 import {
   chatSandboxMessages,
   chatSandboxQuestionnaire,
-} from '@/mock/chatSandboxMessages'
+} from '@/archive/chat/mock/chatSandboxMessages'
 
 export function ChatSandboxPage() {
   const [draft, setDraft] = useState('')

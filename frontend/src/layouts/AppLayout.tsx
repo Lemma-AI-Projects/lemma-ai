@@ -122,11 +122,6 @@ export function AppLayout() {
           />
           <SidebarItem
             icon={FlaskConical}
-            label="Chat Sandbox(调试)"
-            to="/sandbox/chat"
-          />
-          <SidebarItem
-            icon={FlaskConical}
             label="题目 Sandbox(调试)"
             to="/sandbox/quiz"
           />

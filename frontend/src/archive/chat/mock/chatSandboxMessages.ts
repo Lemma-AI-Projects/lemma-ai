@@ -1,5 +1,5 @@
-import type { ConversationSourceMessage } from '@/features/conversation/createConversationTurns'
-import type { ConversationToolQuestion } from '@/features/conversation/types'
+import type { ConversationSourceMessage } from '@/archive/chat/features/conversation/createConversationTurns'
+import type { ConversationToolQuestion } from '@/archive/chat/features/conversation/types'
 
 export const chatSandboxMessages: ConversationSourceMessage[] = [
   {
