@@ -3,8 +3,14 @@ import { isSameDay, startOfDay } from 'date-fns'
 
 import { SandboxVariantSwitch } from '@/components/SandboxVariantSwitch'
 import { type CalendarLayout } from '@/features/schedule/calendar/CalendarFrame'
+import { type CalendarYearAccess } from '@/features/schedule/calendar/CalendarLevelFrame'
 import { type CalendarHeadingLook } from '@/features/schedule/calendar/CalendarMonthHeading'
 import { type CalendarNavigation } from '@/features/schedule/calendar/CalendarNavFrame'
+import {
+  type CalendarYearFieldLook,
+  type CalendarYearLook,
+  type CalendarYearQuietLook,
+} from '@/features/schedule/calendar/CalendarYearPickFrame'
 import { type CalendarReach } from '@/features/schedule/calendar/CalendarZoomFrame'
 import { type CalendarCourseEntry } from '@/features/schedule/calendar/courseEntry/calendarCourseEntry'
 import {
@@ -19,9 +25,12 @@ import {
 import { type RingMonthMark } from '@/features/schedule/calendarDesign/RingMonthCalendar'
 import {
   dayKey,
+  findNextTasks,
   getScheduleTasks,
   groupTasksByDay,
 } from '@/features/schedule/getScheduleTasks'
+import { type ScheduleDayDoneLook } from '@/features/schedule/ScheduleDayDone'
+import { type ScheduleDayEmptyLook } from '@/features/schedule/ScheduleDayEmpty'
 import { ScheduleDayPanel } from '@/features/schedule/ScheduleDayPanel'
 import { cn } from '@/lib/utils'
 import { getScheduleCalendarSample } from '@/mock/scheduleCalendar'
@@ -39,23 +48,114 @@ type CalendarOption =
 // 第五轮的两种外框。之后几轮的外框是定死的，不在这里选。
 type RoundFiveLayout = Extract<CalendarLayout, 'rail' | 'header'>
 
-// 这一轮的新方案（第十轮）：回到「日环月历 6」的外框上，改标题和「怎么去月份栏以外的月份」。
+// 这一轮的新方案（第十五轮）：和第十四轮只差年份的写法。
+// 这一轮里左栏也改了两处：标题后面不放「Today」，没有任务时的样子可以选。
 const CURRENT_ROUND_OPTIONS: { value: CalendarOption; label: string }[] = [
+  { value: 'first:quiet-ring-month', label: '日环月历 15' },
+  { value: 'first:quiet-task-tile', label: '任务月历 14' },
+  { value: 'first:quiet-planner-tile', label: '清单 13' },
+  { value: 'first:quiet-focus-week', label: '聚焦周 13' },
+]
+
+// 这一轮里，年份的两种写法。
+const YEAR_QUIET_OPTIONS: { value: CalendarYearQuietLook; label: string }[] = [
+  { value: 'year-slim', label: '细胶囊' },
+  { value: 'year-plain', label: '文字行' },
+]
+
+// 这一轮里，左栏没有任务时的几种样子（第二版）。
+const EMPTY_STATE_OPTIONS: { value: ScheduleDayEmptyLook; label: string }[] = [
+  { value: 'upnext', label: '下一天' },
+  { value: 'halo', label: '空环' },
+  { value: 'ghost', label: '卡片轮廓' },
+  { value: 'row', label: '一行' },
+]
+
+// 这一轮里，左栏这一天的任务都做完了时的几种样子。
+const DONE_STATE_OPTIONS: { value: ScheduleDayDoneLook; label: string }[] = [
+  { value: 'ring', label: '满环' },
+  { value: 'digest', label: '清单' },
+  { value: 'banner', label: '横幅' },
+  { value: 'seal', label: '落款' },
+  { value: 'plain', label: '现状' },
+]
+
+// 第一版的空状态，原样留着对照。
+const FIRST_EMPTY_STATE_OPTIONS: { value: ScheduleDayEmptyLook; label: string }[] = [
+  { value: 'next', label: '下一件' },
+  { value: 'line', label: '一句话' },
+  { value: 'ring', label: '点环' },
+  { value: 'card', label: '虚线卡片' },
+  { value: 'plain', label: '现状' },
+]
+
+// 上一轮的四套（第十四轮），原样留着对照。
+const PREVIOUS_ROUND_OPTIONS: { value: CalendarOption; label: string }[] = [
+  { value: 'first:field-ring-month', label: '日环月历 14' },
+  { value: 'first:field-task-tile', label: '任务月历 13' },
+  { value: 'first:field-planner-tile', label: '清单 12' },
+  { value: 'first:field-focus-week', label: '聚焦周 12' },
+]
+
+// 上一轮里，年份的两种写法。
+const YEAR_FIELD_OPTIONS: { value: CalendarYearFieldLook; label: string }[] = [
+  { value: 'year-field', label: '通栏胶囊' },
+  { value: 'year-chip', label: '灰底小块' },
+]
+
+// 第十三轮的四套，原样留着对照，收在「更早的方案」里。
+const ROUND_THIRTEEN_OPTIONS: { value: CalendarOption; label: string }[] = [
+  { value: 'first:pick-ring-month', label: '日环月历 13' },
+  { value: 'first:pick-task-tile', label: '任务月历 12' },
+  { value: 'first:pick-planner-tile', label: '清单 11' },
+  { value: 'first:pick-focus-week', label: '聚焦周 11' },
+]
+
+// 第十三轮里，年份的两种写法。
+const YEAR_LOOK_OPTIONS: { value: CalendarYearLook; label: string }[] = [
+  { value: 'year-capsule', label: '胶囊' },
+  { value: 'year-title', label: '和月份一样大' },
+]
+
+// 第十二轮的四套，原样留着对照，收在「更早的方案」里。
+const ROUND_TWELVE_OPTIONS: { value: CalendarOption; label: string }[] = [
+  { value: 'first:step-ring-month', label: '日环月历 12' },
+  { value: 'first:step-task-tile', label: '任务月历 11' },
+  { value: 'first:step-planner-tile', label: '清单 10' },
+  { value: 'first:step-focus-week', label: '聚焦周 10' },
+]
+
+// 第十一轮的四套，原样留着对照，收在「更早的方案」里。
+const ROUND_ELEVEN_OPTIONS: { value: CalendarOption; label: string }[] = [
+  { value: 'first:level-ring-month', label: '日环月历 11' },
+  { value: 'first:level-task-tile', label: '任务月历 10' },
+  { value: 'first:level-planner-tile', label: '清单 9' },
+  { value: 'first:level-focus-week', label: '聚焦周 9' },
+]
+
+// 第十一轮里，怎么去月份栏以外的月份。
+const YEAR_ACCESS_OPTIONS: { value: CalendarYearAccess; label: string }[] = [
+  { value: 'levels', label: '年月两级' },
+  { value: 'year-menu', label: '年份菜单' },
+]
+
+// 第十轮的四套，原样留着对照，收在「更早的方案」里。
+const ROUND_TEN_OPTIONS: { value: CalendarOption; label: string }[] = [
   { value: 'first:zoom-ring-month', label: '日环月历 10' },
   { value: 'first:zoom-task-tile', label: '任务月历 9' },
   { value: 'first:zoom-planner-tile', label: '清单 8' },
   { value: 'first:zoom-focus-week', label: '聚焦周 8' },
 ]
 
-// 这一轮里，怎么去月份栏以外的月份。
+// 第十轮里，怎么去月份栏以外的月份。
 const REACH_OPTIONS: { value: CalendarReach; label: string }[] = [
   { value: 'overview-stepper', label: '总览加翻页' },
   { value: 'overview', label: '只有总览' },
   { value: 'stepper', label: '只有翻页' },
 ]
 
-// 上一轮的四套（第九轮），原样留着对照。
-const PREVIOUS_ROUND_OPTIONS: { value: CalendarOption; label: string }[] = [
+// 第九轮的四套，原样留着对照，收在「更早的方案」里。
+const ROUND_NINE_OPTIONS: { value: CalendarOption; label: string }[] = [
   { value: 'first:split-ring-month', label: '日环月历 9' },
   { value: 'first:split-task-tile', label: '任务月历 8' },
   { value: 'first:split-planner-tile', label: '清单 7' },
@@ -148,6 +248,11 @@ const EARLIER_OPTION_GROUPS: {
   label: string
   options: { value: CalendarOption; label: string }[]
 }[] = [
+  { label: '第十三轮', options: ROUND_THIRTEEN_OPTIONS },
+  { label: '第十二轮', options: ROUND_TWELVE_OPTIONS },
+  { label: '第十一轮', options: ROUND_ELEVEN_OPTIONS },
+  { label: '第十轮', options: ROUND_TEN_OPTIONS },
+  { label: '第九轮', options: ROUND_NINE_OPTIONS },
   { label: '第八轮', options: ROUND_EIGHT_OPTIONS },
   { label: '第七轮', options: ROUND_SEVEN_OPTIONS },
   { label: '第六轮', options: ROUND_SIX_OPTIONS },
@@ -195,12 +300,21 @@ const RING_MARK_OPTIONS: { value: RingMonthMark; label: string }[] = [
   { value: 'dots', label: '圆点' },
 ]
 
-// [sandbox] 日程调试页：和日程页（SchedulePage）同一套布局，左栏原样不动，
-// 只把右侧的日历换成候选方案，用来对比。数据是示例数据，不发任何请求。
+// [sandbox] 日程调试页：和日程页（SchedulePage）同一套布局，
+// 把右侧的日历换成候选方案，用来对比。数据是示例数据，不发任何请求。
+// 左栏在「本轮」的方案里改了四处（标题后面不放「Today」、右上角不放加号、空状态可以选、
+// 全部完成的样子可以选），
+// 别的轮次里原样不动。
 export function ScheduleSandboxPage() {
   const [today] = useState(() => startOfDay(new Date()))
   const [selectedDate, setSelectedDate] = useState(today)
-  const [option, setOption] = useState<CalendarOption>('first:zoom-ring-month')
+  const [option, setOption] = useState<CalendarOption>('first:quiet-ring-month')
+  const [yearQuiet, setYearQuiet] = useState<CalendarYearQuietLook>('year-slim')
+  const [emptyLook, setEmptyLook] = useState<ScheduleDayEmptyLook>('upnext')
+  const [doneLook, setDoneLook] = useState<ScheduleDayDoneLook>('ring')
+  const [yearField, setYearField] = useState<CalendarYearFieldLook>('year-field')
+  const [yearLook, setYearLook] = useState<CalendarYearLook>('year-capsule')
+  const [yearAccess, setYearAccess] = useState<CalendarYearAccess>('levels')
   const [reach, setReach] = useState<CalendarReach>('overview-stepper')
   const [ringMark, setRingMark] = useState<RingMonthMark>('ring')
   const [navigation, setNavigation] = useState<CalendarNavigation>('plan')
@@ -224,6 +338,9 @@ export function ScheduleSandboxPage() {
   const [set, variant] = option.split(':') as ['first' | 'design', string]
   const isCurrentRound = CURRENT_ROUND_OPTIONS.some((item) => item.value === option)
   const isPreviousRound = PREVIOUS_ROUND_OPTIONS.some((item) => item.value === option)
+  const isRoundThirteen = ROUND_THIRTEEN_OPTIONS.some((item) => item.value === option)
+  const isRoundEleven = ROUND_ELEVEN_OPTIONS.some((item) => item.value === option)
+  const isRoundTen = ROUND_TEN_OPTIONS.some((item) => item.value === option)
   const isRoundEight = ROUND_EIGHT_OPTIONS.some((item) => item.value === option)
   const isRoundSeven = ROUND_SEVEN_OPTIONS.some((item) => item.value === option)
   const isRoundFive = ROUND_FIVE_OPTIONS.some((item) => item.value === option)
@@ -237,6 +354,10 @@ export function ScheduleSandboxPage() {
       ? chosenCourseEntry
       : getDefaultCourseEntry(option)
   const panelTasks = firstTasksByDay.get(dayKey(selectedDate)) ?? []
+  const nextTasks = useMemo(
+    () => findNextTasks(firstTasksByDay, selectedDate),
+    [firstTasksByDay, selectedDate]
+  )
 
   return (
     <div className="flex h-full flex-col gap-2">
@@ -250,10 +371,34 @@ export function ScheduleSandboxPage() {
         />
         {isCurrentRound && (
           <SandboxVariantSwitch
-            label="做法"
-            options={REACH_OPTIONS}
-            value={reach}
-            onValueChange={setReach}
+            label="年份"
+            options={YEAR_QUIET_OPTIONS}
+            value={yearQuiet}
+            onValueChange={setYearQuiet}
+          />
+        )}
+        {isCurrentRound && (
+          <SandboxVariantSwitch
+            label="空状态"
+            options={EMPTY_STATE_OPTIONS}
+            value={emptyLook}
+            onValueChange={setEmptyLook}
+          />
+        )}
+        {isCurrentRound && (
+          <SandboxVariantSwitch
+            label="全部完成"
+            options={DONE_STATE_OPTIONS}
+            value={doneLook}
+            onValueChange={setDoneLook}
+          />
+        )}
+        {isCurrentRound && (
+          <SandboxVariantSwitch
+            label="上一版"
+            options={FIRST_EMPTY_STATE_OPTIONS}
+            value={emptyLook}
+            onValueChange={setEmptyLook}
           />
         )}
         <SandboxVariantSwitch
@@ -262,6 +407,14 @@ export function ScheduleSandboxPage() {
           value={option}
           onValueChange={setOption}
         />
+        {isPreviousRound && (
+          <SandboxVariantSwitch
+            label="年份"
+            options={YEAR_FIELD_OPTIONS}
+            value={yearField}
+            onValueChange={setYearField}
+          />
+        )}
         <label className="flex items-center gap-2 text-xs text-zinc-500">
           更早的方案
           <select
@@ -287,6 +440,30 @@ export function ScheduleSandboxPage() {
             ))}
           </select>
         </label>
+        {isRoundThirteen && (
+          <SandboxVariantSwitch
+            label="年份"
+            options={YEAR_LOOK_OPTIONS}
+            value={yearLook}
+            onValueChange={setYearLook}
+          />
+        )}
+        {isRoundEleven && (
+          <SandboxVariantSwitch
+            label="做法"
+            options={YEAR_ACCESS_OPTIONS}
+            value={yearAccess}
+            onValueChange={setYearAccess}
+          />
+        )}
+        {isRoundTen && (
+          <SandboxVariantSwitch
+            label="做法"
+            options={REACH_OPTIONS}
+            value={reach}
+            onValueChange={setReach}
+          />
+        )}
         {isRoundEight && (
           <SandboxVariantSwitch
             label="做法"
@@ -334,21 +511,34 @@ export function ScheduleSandboxPage() {
           date={selectedDate}
           isToday={isSameDay(selectedDate, today)}
           tasks={panelTasks}
-          onBackToToday={() => setSelectedDate(today)}
+          // 本轮：标题后面不放「Today」（回到今天在月历的侧栏最下面），空状态由「空状态」决定。
+          // 别的轮次里左栏和以前一样。
+          onBackToToday={isCurrentRound ? undefined : () => setSelectedDate(today)}
+          emptyState={isCurrentRound ? emptyLook : 'plain'}
+          doneState={isCurrentRound ? doneLook : 'plain'}
+          hideAddTask={isCurrentRound}
+          nextTasks={nextTasks}
+          onSelectDate={setSelectedDate}
         />
         <div className="flex min-w-0 flex-1 flex-col overflow-hidden rounded-md border border-zinc-200/80 bg-zinc-50">
           {/* 换方案时整个重建：每个方案各自记着正在看哪个月（或哪一周），都从今天开始。
-              第十轮、第八轮换「做法」也整个重建：外框的结构不一样，格子要重新量尺寸。 */}
+              第十一轮、第十轮、第八轮换「做法」也整个重建：外框的结构不一样，格子要重新量尺寸。 */}
           {set === 'first' ? (
             <ScheduleCalendar
               key={
-                isCurrentRound
-                  ? `${option}:${reach}`
-                  : isRoundEight
-                    ? `${option}:${navigation}`
-                    : option
+                isRoundEleven
+                  ? `${option}:${yearAccess}`
+                  : isRoundTen
+                    ? `${option}:${reach}`
+                    : isRoundEight
+                      ? `${option}:${navigation}`
+                      : option
               }
               variant={variant as ScheduleCalendarVariant}
+              yearQuiet={yearQuiet}
+              yearField={yearField}
+              yearLook={yearLook}
+              yearAccess={yearAccess}
               reach={reach}
               navigation={navigation}
               heading={heading}

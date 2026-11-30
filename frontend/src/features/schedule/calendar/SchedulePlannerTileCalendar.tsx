@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   addMonths,
   differenceInCalendarDays,
+  differenceInCalendarMonths,
   endOfMonth,
   isSameDay,
   isSameMonth,
@@ -32,6 +33,8 @@ import {
 const RANGE_MONTHS = 12
 // 一屏至少放几周。窗口很高时多放几周，片才不会变成竖着的长方形。
 const MIN_VISIBLE_WEEKS = 5
+// 第十二到十五轮的外框里换年是一次跳十二个月：离得比这个月数远就不滚过去，直接落在那个月上。
+const DIRECT_JUMP_MONTHS = 2
 // 还没量到滚动区有多大时，一周先按这么高排。
 const FALLBACK_ROW_HEIGHT = 104
 
@@ -55,7 +58,7 @@ function getVisibleWeeks({ width, height }: { width: number; height: number }): 
   )
 }
 
-// 日历方案「清单 3」到「清单 8」（同一套格子，外框不同）：一张可以一直往下滚的周历表，任务名直接写在片里。
+// 日历方案「清单 3」到「清单 13」（同一套格子，外框不同）：一张可以一直往下滚的周历表，任务名直接写在片里。
 //
 // - 和「任务月历 4」是同一种外框、同一种日期片，区别只在翻月的方式：这里没有整页切换，
 //   所有的周连成一长卷，上下滚动就是翻月，停下时自动对齐到整周。
@@ -114,12 +117,29 @@ export function SchedulePlannerTileCalendar({
   // 上一次摆好滚动位置时，铺的是以哪个月为中心的一卷。
   const placedRollRef = useRef<Date | null>(null)
 
+  // 第十二到十五轮的外框：侧栏是一整年的十二个月，换年是一次跳十二个月。
+  const jumpsDirectly =
+    layout === 'year-step' ||
+    layout === 'year-capsule' ||
+    layout === 'year-title' ||
+    layout === 'year-field' ||
+    layout === 'year-chip' ||
+    layout === 'year-slim' ||
+    layout === 'year-plain'
+
   // 选中的日期变了（比如左栏点了回到今天）而且不在这一卷里：以它那个月为中心重新铺一卷。
+  // 「在不在这一卷里」看的是它那个月的一号：这一卷最开头的半周里有上个月的最后几天，
+  // 那几天在卷里，可它们那个月的第一周不在，没法滚过去。
+  // 侧栏是一整年的外框里，离正在看的月份远的话也重新铺：直接落过去，不滚。
   const [followedDate, setFollowedDate] = useState(selectedDate)
   if (followedDate.getTime() !== selectedDate.getTime()) {
     setFollowedDate(selectedDate)
-    if (selectedDate < firstMonday || selectedDate > lastDay) {
-      setRollCenter(startOfMonth(selectedDate))
+    const selectedMonth = startOfMonth(selectedDate)
+    const farAway =
+      jumpsDirectly &&
+      Math.abs(differenceInCalendarMonths(selectedMonth, focusMonth)) > DIRECT_JUMP_MONTHS
+    if (selectedMonth < firstMonday || selectedDate > lastDay || farAway) {
+      setRollCenter(selectedMonth)
     }
   }
 
@@ -145,7 +165,13 @@ export function SchedulePlannerTileCalendar({
   }, [scrollRef, rollCenter, firstMonday, pitch])
 
   // 选中的日期完全不在画面里时（比如左栏点了回到今天），滚到它那个月。
+  // 只在选中的日期变了的时候做：只是重新铺了一卷的话，要看的是新一卷中心的那个月，不能滚回去。
+  const scrolledForDateRef = useRef(selectedDate)
   useEffect(() => {
+    if (scrolledForDateRef.current.getTime() === selectedDate.getTime()) {
+      return
+    }
+    scrolledForDateRef.current = selectedDate
     const viewport = scrollRef.current
     const row = viewport?.children[weekIndexOf(firstMonday, selectedDate)]
     const monthRow =
@@ -167,8 +193,13 @@ export function SchedulePlannerTileCalendar({
 
   const scrollToMonth = (month: Date) => {
     const target = startOfMonth(month)
-    if (target < firstMonday || endOfMonth(target) > lastDay) {
-      // 不在这一卷里：以它为中心重新铺一卷，直接落在那个月上。
+    const outsideRoll = target < firstMonday || endOfMonth(target) > lastDay
+    // 换年（侧栏是一整年的外框）：一整年的周从眼前滚过去太晃，直接落过去。
+    const directJump =
+      jumpsDirectly &&
+      Math.abs(differenceInCalendarMonths(target, focusMonth)) > DIRECT_JUMP_MONTHS
+    if (outsideRoll || directJump) {
+      // 不在这一卷里（或者离得远）：以它为中心重新铺一卷，直接落在那个月上。
       targetMonthRef.current = null
       setRollCenter(target)
       return

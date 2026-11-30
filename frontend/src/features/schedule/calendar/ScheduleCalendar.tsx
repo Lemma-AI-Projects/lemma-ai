@@ -1,7 +1,13 @@
 import { ScheduleTimeline } from '../ScheduleTimeline'
 import { type CalendarLayout } from './CalendarFrame'
+import { type CalendarYearAccess } from './CalendarLevelFrame'
 import { type CalendarHeadingLook } from './CalendarMonthHeading'
 import { type CalendarNavigation } from './CalendarNavFrame'
+import {
+  type CalendarYearFieldLook,
+  type CalendarYearLook,
+  type CalendarYearQuietLook,
+} from './CalendarYearPickFrame'
 import { type CalendarReach } from './CalendarZoomFrame'
 import { type CalendarCourseEntry } from './courseEntry/calendarCourseEntry'
 import { CourseEntryFocusWeekCalendar } from './courseEntry/CourseEntryFocusWeekCalendar'
@@ -24,6 +30,45 @@ import { ScheduleWeekList } from './ScheduleWeekList'
 import { type ScheduleCalendarProps } from './scheduleCalendarShared'
 
 // 日程页右侧日历的候选方案。
+//
+// 第十五轮（和第十四轮只差年份的写法，见 CalendarYearPickFrame）：年份的写法由 `yearQuiet` 决定。
+// 格子和第五到十四轮是同一套：
+// - quiet-ring-month：日环月历 15；
+// - quiet-task-tile：任务月历 14；
+// - quiet-planner-tile：清单 13；
+// - quiet-focus-week：聚焦周 13。
+//
+// 第十四轮（在第十三轮上改三处，见 CalendarYearPickFrame）：年份换了大小，写法由 `yearField` 决定；
+// 年份菜单里不画进度；右边两枚筛选胶囊选了具体的一项之后不变样。
+// 格子和第五到十三轮是同一套：
+// - field-ring-month：日环月历 14；
+// - field-task-tile：任务月历 13；
+// - field-planner-tile：清单 12；
+// - field-focus-week：聚焦周 12。
+//
+// 第十三轮（在第十二轮的基础上只改年份，见 CalendarYearPickFrame）：
+// 年份不再是「‹ 2026 ›」，是一个下拉菜单，只列有任务的年份。年份的写法由 `yearLook` 决定。
+// 格子和第五到十二轮是同一套：
+// - pick-ring-month：日环月历 13；
+// - pick-task-tile：任务月历 12；
+// - pick-planner-tile：清单 11；
+// - pick-focus-week：聚焦周 11。
+//
+// 第十二轮（在第十一轮「年份菜单」的基础上改，见 CalendarYearStepFrame）：
+// 年份不再是月份后面的胶囊，挪到侧栏的正上方、左右各一个箭头换年；月份标题在格子的正上方。
+// 格子和第五到十一轮是同一套：
+// - step-ring-month：日环月历 12；
+// - step-task-tile：任务月历 11；
+// - step-planner-tile：清单 10；
+// - step-focus-week：聚焦周 10。
+//
+// 第十一轮（和第十轮同一种标题、同一种月份栏，换掉了全年总览，见 CalendarLevelFrame）。
+// 去月份栏以外的月份有两种做法，由 `yearAccess` 决定：年月两级、年份菜单。
+// 格子和第五到十轮是同一套：
+// - level-ring-month：日环月历 11；
+// - level-task-tile：任务月历 10；
+// - level-planner-tile：清单 9；
+// - level-focus-week：聚焦周 9。
 //
 // 第十轮（回到第六轮的外框上改两处，见 CalendarZoomFrame）：标题只有月份的名字，一个词；
 // 月份栏只列计划所在的那几个月，两头不再有「点了才会往外长」的月份。
@@ -101,6 +146,26 @@ import { type ScheduleCalendarProps } from './scheduleCalendarShared'
 //
 // 除了「现状」，都不再用长短表示「要花多久」：格子里只说有几件事、做完没有。
 export type ScheduleCalendarVariant =
+  | 'quiet-ring-month'
+  | 'quiet-task-tile'
+  | 'quiet-planner-tile'
+  | 'quiet-focus-week'
+  | 'field-ring-month'
+  | 'field-task-tile'
+  | 'field-planner-tile'
+  | 'field-focus-week'
+  | 'pick-ring-month'
+  | 'pick-task-tile'
+  | 'pick-planner-tile'
+  | 'pick-focus-week'
+  | 'step-ring-month'
+  | 'step-task-tile'
+  | 'step-planner-tile'
+  | 'step-focus-week'
+  | 'level-ring-month'
+  | 'level-task-tile'
+  | 'level-planner-tile'
+  | 'level-focus-week'
   | 'zoom-ring-month'
   | 'zoom-task-tile'
   | 'zoom-planner-tile'
@@ -148,6 +213,10 @@ export function ScheduleCalendar({
   navigation = 'plan',
   reach = 'overview-stepper',
   variant,
+  yearAccess = 'levels',
+  yearField = 'year-field',
+  yearQuiet = 'year-slim',
+  yearLook = 'year-capsule',
   ...props
 }: ScheduleCalendarProps & {
   // 只对第四轮的四套起作用。
@@ -161,8 +230,56 @@ export function ScheduleCalendar({
   // 只对第十轮的四套起作用：三种做法里的哪一种。
   reach?: CalendarReach
   variant: ScheduleCalendarVariant
+  // 只对第十一轮的四套起作用：两种做法里的哪一种。
+  yearAccess?: CalendarYearAccess
+  // 只对第十四轮的四套起作用：年份的写法。
+  yearField?: CalendarYearFieldLook
+  // 只对第十五轮的四套起作用：年份的写法。
+  yearQuiet?: CalendarYearQuietLook
+  // 只对第十三轮的四套起作用：年份的写法。
+  yearLook?: CalendarYearLook
 }) {
   switch (variant) {
+    case 'quiet-ring-month':
+      return <ScheduleRingMonthCalendar {...props} layout={yearQuiet} />
+    case 'quiet-task-tile':
+      return <ScheduleTaskTileCalendar {...props} layout={yearQuiet} />
+    case 'quiet-planner-tile':
+      return <SchedulePlannerTileCalendar {...props} layout={yearQuiet} />
+    case 'quiet-focus-week':
+      return <ScheduleFocusWeekCalendar {...props} layout={yearQuiet} />
+    case 'field-ring-month':
+      return <ScheduleRingMonthCalendar {...props} layout={yearField} />
+    case 'field-task-tile':
+      return <ScheduleTaskTileCalendar {...props} layout={yearField} />
+    case 'field-planner-tile':
+      return <SchedulePlannerTileCalendar {...props} layout={yearField} />
+    case 'field-focus-week':
+      return <ScheduleFocusWeekCalendar {...props} layout={yearField} />
+    case 'pick-ring-month':
+      return <ScheduleRingMonthCalendar {...props} layout={yearLook} />
+    case 'pick-task-tile':
+      return <ScheduleTaskTileCalendar {...props} layout={yearLook} />
+    case 'pick-planner-tile':
+      return <SchedulePlannerTileCalendar {...props} layout={yearLook} />
+    case 'pick-focus-week':
+      return <ScheduleFocusWeekCalendar {...props} layout={yearLook} />
+    case 'step-ring-month':
+      return <ScheduleRingMonthCalendar {...props} layout="year-step" />
+    case 'step-task-tile':
+      return <ScheduleTaskTileCalendar {...props} layout="year-step" />
+    case 'step-planner-tile':
+      return <SchedulePlannerTileCalendar {...props} layout="year-step" />
+    case 'step-focus-week':
+      return <ScheduleFocusWeekCalendar {...props} layout="year-step" />
+    case 'level-ring-month':
+      return <ScheduleRingMonthCalendar {...props} layout={yearAccess} />
+    case 'level-task-tile':
+      return <ScheduleTaskTileCalendar {...props} layout={yearAccess} />
+    case 'level-planner-tile':
+      return <SchedulePlannerTileCalendar {...props} layout={yearAccess} />
+    case 'level-focus-week':
+      return <ScheduleFocusWeekCalendar {...props} layout={yearAccess} />
     case 'zoom-ring-month':
       return <ScheduleRingMonthCalendar {...props} layout={reach} />
     case 'zoom-task-tile':

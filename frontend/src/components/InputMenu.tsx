@@ -1,4 +1,4 @@
-import { type ComponentProps, type ReactNode } from 'react'
+import { useRef, type ComponentProps, type ReactNode } from 'react'
 import { Check, ChevronRight, type LucideIcon } from 'lucide-react'
 import { DropdownMenu as DropdownMenuPrimitive } from 'radix-ui'
 import { cn } from '@/lib/utils'
@@ -246,6 +246,9 @@ interface InputMenuProps {
   contentClassName?: string
   modal?: boolean
   onOpenChange?: (open: boolean) => void
+  // 用鼠标选完（或关掉）菜单之后，焦点不交还给触发按钮：按钮上不会留下一圈焦点框。
+  // 用键盘操作的照常交还。默认不开，和以前一样总是交还。
+  releaseFocusAfterPointer?: boolean
   side?: ComponentProps<typeof DropdownMenuPrimitive.Content>['side']
   sideOffset?: number
   trigger: ReactNode
@@ -258,13 +261,27 @@ export function InputMenu({
   contentClassName,
   modal = inputMenuDefaultModal,
   onOpenChange,
+  releaseFocusAfterPointer = false,
   side = inputMenuDefaultSide,
   sideOffset = inputMenuDefaultSideOffset,
   trigger,
 }: InputMenuProps) {
+  // 最近一次操作这个菜单用的是鼠标还是键盘。
+  const lastInputRef = useRef<'pointer' | 'keyboard'>('pointer')
+  const markPointer = () => {
+    lastInputRef.current = 'pointer'
+  }
+  const markKeyboard = () => {
+    lastInputRef.current = 'keyboard'
+  }
+
   return (
     <DropdownMenuPrimitive.Root modal={modal} onOpenChange={onOpenChange}>
-      <DropdownMenuPrimitive.Trigger asChild>
+      <DropdownMenuPrimitive.Trigger
+        asChild
+        onPointerDownCapture={markPointer}
+        onKeyDownCapture={markKeyboard}
+      >
         {trigger}
       </DropdownMenuPrimitive.Trigger>
 
@@ -275,6 +292,13 @@ export function InputMenu({
           side={side}
           sideOffset={sideOffset}
           className={cn(inputMenuContentClassName, contentClassName)}
+          onPointerDownCapture={markPointer}
+          onKeyDownCapture={markKeyboard}
+          onCloseAutoFocus={(event) => {
+            if (releaseFocusAfterPointer && lastInputRef.current === 'pointer') {
+              event.preventDefault()
+            }
+          }}
         >
           {children}
         </DropdownMenuPrimitive.Content>

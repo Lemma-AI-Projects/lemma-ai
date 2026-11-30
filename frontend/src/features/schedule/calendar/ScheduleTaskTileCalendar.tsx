@@ -20,7 +20,7 @@ import {
   type ScheduleCalendarProps,
 } from './scheduleCalendarShared'
 
-// 日历方案「任务月历 4」到「任务月历 9」（同一套格子，外框不同）：每天要做的事直接写在月历上。
+// 日历方案「任务月历 4」到「任务月历 14」（同一套格子，外框不同）：每天要做的事直接写在月历上。
 //
 // - 外框由 `layout` 决定（见 CalendarFrame）。
 //   课程和「做完没有」都是两枚筛选胶囊。

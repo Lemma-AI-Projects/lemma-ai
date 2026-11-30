@@ -3,6 +3,7 @@ import { useMemo, type ReactNode } from 'react'
 import { cn } from '@/lib/utils'
 import { type ScheduleTask } from '../getScheduleTasks'
 import { CalendarFilterBar } from './CalendarFilterBar'
+import { CalendarLevelFrame, type CalendarYearAccess } from './CalendarLevelFrame'
 import { type CalendarFilters } from './calendarFilters'
 import { CalendarMonthHeading, type CalendarHeadingLook } from './CalendarMonthHeading'
 import { CalendarMonthScroller } from './CalendarMonthScroller'
@@ -11,6 +12,13 @@ import { CalendarMonthTimeline } from './CalendarMonthTimeline'
 import { CalendarMonthTitle } from './CalendarMonthTitle'
 import { CalendarNavFrame, type CalendarNavigation } from './CalendarNavFrame'
 import { CalendarSplitFrame } from './CalendarSplitFrame'
+import {
+  CalendarYearPickFrame,
+  type CalendarYearFieldLook,
+  type CalendarYearQuietLook,
+  type CalendarYearLook,
+} from './CalendarYearPickFrame'
+import { CalendarYearStepFrame } from './CalendarYearStepFrame'
 import { CalendarZoomFrame, type CalendarReach } from './CalendarZoomFrame'
 import { ScheduleCalendarHeader } from './ScheduleCalendarHeader'
 import {
@@ -20,6 +28,15 @@ import {
 } from './scheduleCalendarShared'
 
 // 月历外面的一圈长什么样：
+// - year-slim、year-plain（第十五轮）：和第十四轮只差年份的写法，见 CalendarYearPickFrame；
+// - year-field、year-chip（第十四轮）：在第十三轮上改年份的大小，年份菜单不画进度，
+//   筛选胶囊选了之后不变样；两个值是年份的两种写法，见 CalendarYearPickFrame；
+// - year-capsule、year-title（第十三轮）：和 year-step 一样，只是年份是一个下拉菜单、
+//   只列有任务的年份；两个值是年份的两种写法，见 CalendarYearPickFrame；
+// - year-step（第十二轮）：年份在侧栏的正上方、左右各一个箭头换年，月份标题在格子的正上方，
+//   见 CalendarYearStepFrame；
+// - levels、year-menu（第十一轮）：和第十轮是同一种标题，换了「怎么去月份栏以外的月份」，
+//   两种做法见 CalendarLevelFrame；
 // - overview、stepper、overview-stepper（第十轮）：在 timeline 的外框上改标题和「怎么去月份栏以外的月份」，
 //   三种做法见 CalendarZoomFrame；
 // - split（第九轮）：左边一栏通栏的侧栏（年份、十二个月、回到今天），右边是月份标题、筛选胶囊和格子，
@@ -30,6 +47,11 @@ import {
 // - rail（第五轮）：左边一栏月份（年份、十二个月、翻月和回到今天），右边是筛选胶囊加格子；
 // - header（第五轮）：没有侧栏，上面一条顶栏放年月、筛选胶囊、翻月，下面整块都是格子。
 export type CalendarLayout =
+  | CalendarYearQuietLook
+  | CalendarYearFieldLook
+  | CalendarYearLook
+  | 'year-step'
+  | CalendarYearAccess
   | CalendarReach
   | 'split'
   | CalendarNavigation
@@ -88,6 +110,68 @@ export function CalendarFrame({
 
   // timeline 的侧栏列哪几个月看的是全部任务，不跟着筛选变：筛了课程，月份还是那几个，只是圆环少了。
   const monthSpan = useMemo(() => getTaskMonthSpan(tasksByDay), [tasksByDay])
+
+  if (
+    layout === 'year-slim' ||
+    layout === 'year-plain' ||
+    layout === 'year-field' ||
+    layout === 'year-chip' ||
+    layout === 'year-capsule' ||
+    layout === 'year-title'
+  ) {
+    return (
+      <CalendarYearPickFrame
+        look={layout}
+        month={month}
+        today={today}
+        tasksByDay={tasksByDay}
+        monthSummaries={monthSummaries}
+        courses={courses}
+        filters={filters}
+        onMonthSelect={onMonthSelect}
+        onMonthStep={onMonthStep}
+        onToday={onToday}
+      >
+        {children}
+      </CalendarYearPickFrame>
+    )
+  }
+
+  if (layout === 'year-step') {
+    return (
+      <CalendarYearStepFrame
+        month={month}
+        today={today}
+        monthSummaries={monthSummaries}
+        courses={courses}
+        filters={filters}
+        onMonthSelect={onMonthSelect}
+        onMonthStep={onMonthStep}
+        onToday={onToday}
+      >
+        {children}
+      </CalendarYearStepFrame>
+    )
+  }
+
+  if (layout === 'levels' || layout === 'year-menu') {
+    return (
+      <CalendarLevelFrame
+        access={layout}
+        month={month}
+        today={today}
+        tasksByDay={tasksByDay}
+        monthSummaries={monthSummaries}
+        courses={courses}
+        filters={filters}
+        onMonthSelect={onMonthSelect}
+        onMonthStep={onMonthStep}
+        onToday={onToday}
+      >
+        {children}
+      </CalendarLevelFrame>
+    )
+  }
 
   if (layout === 'overview' || layout === 'stepper' || layout === 'overview-stepper') {
     return (

@@ -52,6 +52,21 @@ export function getScheduleTasks(today: Date): ScheduleTask[] {
   })
 }
 
+// `after` 这一天之后最近的一个有任务的日子里的任务；没有是 null。
+export function findNextTasks(
+  tasksByDay: ReadonlyMap<string, readonly ScheduleTask[]>,
+  after: Date
+): readonly ScheduleTask[] | null {
+  let next: readonly ScheduleTask[] | null = null
+  for (const tasks of tasksByDay.values()) {
+    const date = tasks[0]?.date
+    if (date && date > after && (next === null || date < next[0].date)) {
+      next = tasks
+    }
+  }
+  return next
+}
+
 export function groupTasksByDay(tasks: readonly ScheduleTask[]): Map<string, ScheduleTask[]> {
   const groups = new Map<string, ScheduleTask[]>()
   for (const task of tasks) {
