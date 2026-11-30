@@ -37,8 +37,10 @@ import {
   CourseSpaceMenu,
   type ComposerSpace,
 } from '@/features/home/composer/CourseSpaceMenu'
-import { CourseVolumeListMenu } from '@/features/home/composer/CourseVolumeListMenu'
-import { CourseVolumeSliderMenu } from '@/features/home/composer/CourseVolumeSliderMenu'
+import {
+  CourseVolumeMenu,
+  type CourseVolumeMenuVariant,
+} from '@/features/home/composer/CourseVolumeMenu'
 import {
   DEFAULT_COURSE_SCHEDULE,
   type CourseSchedule,
@@ -49,8 +51,8 @@ import {
 } from '@/features/home/composer/courseVolume'
 import { cn } from '@/lib/utils'
 
-// 课程体量入口的候选样式。
-export type HomeComposerVolumeControl = 'list' | 'slider'
+// 课程体量入口的候选样式，每一种长什么样见 CourseVolumeMenu.tsx。
+export type HomeComposerVolumeControl = CourseVolumeMenuVariant
 
 // 聊天模式的设置行与现有首页输入框保持一致：三个入口的菜单内容都还没有设计，先留空面板。
 const CHAT_SETTING_ITEMS: { label: string; icon: LucideIcon }[] = [
@@ -108,8 +110,6 @@ export function HomeComposer({
   // 附到这次对话上的参考资料。本地文件目前只记下文件名，不上传。
   const [attachments, setAttachments] = useState<ComposerAttachment[]>([])
   const hasContent = text.trim().length > 0
-  const VolumeMenu =
-    volumeControl === 'slider' ? CourseVolumeSliderMenu : CourseVolumeListMenu
 
   const toggleAttachment = (attachment: ComposerAttachment) => {
     setAttachments((current) =>
@@ -210,7 +210,11 @@ export function HomeComposer({
         <div className="flex flex-wrap items-center gap-1.5 px-2 pt-[9px] pb-px">
           {mode === 'course' ? (
             <>
-              <VolumeMenu value={volume} onValueChange={setVolume} />
+              <CourseVolumeMenu
+                variant={volumeControl}
+                value={volume}
+                onValueChange={setVolume}
+              />
               <CourseScheduleMenu
                 variant={scheduleMenu}
                 value={schedule}

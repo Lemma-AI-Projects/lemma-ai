@@ -16,11 +16,21 @@ import {
 } from '@/mock/homeComposer'
 
 // 待选的输入框样式；要比较新样式时在这里加一项。
+// 点开左下角的体量胶囊看体量菜单。
+// - 「体量菜单 2」是这一轮的：每一档装得下多少写在选项自己身上，菜单里没有说明文字。
+// - 「体量菜单」是上一轮的：菜单里另有一句话说明这一档。
 const COMPOSER_CANDIDATES: {
   id: string
   label: string
   volumeControl: HomeComposerVolumeControl
 }[] = [
+  { id: 'volume2-ruler', label: '体量菜单 2：刻度', volumeControl: 'ruler' },
+  { id: 'volume2-tiles', label: '体量菜单 2：地图', volumeControl: 'tiles' },
+  { id: 'volume2-spec', label: '体量菜单 2：列表', volumeControl: 'spec' },
+  { id: 'volume-map', label: '体量菜单：知识地图', volumeControl: 'map' },
+  { id: 'volume-dots', label: '体量菜单：点阵', volumeControl: 'dots' },
+  { id: 'volume-range', label: '体量菜单：区间', volumeControl: 'range' },
+  { id: 'volume-examples', label: '体量菜单：举例', volumeControl: 'examples' },
   { id: 'tray-list-v2', label: '包裹式列表菜单 v2', volumeControl: 'list' },
   { id: 'tray-slider-v2', label: '包裹式滑杆菜单 v2', volumeControl: 'slider' },
 ]
