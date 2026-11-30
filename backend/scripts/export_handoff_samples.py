@@ -137,6 +137,52 @@ const out = {
 console.log(JSON.stringify(out, null, 2));
 """
 
+_BUILDER_PRINTER = """
+const edgesOut = (es: Edge[]) => es.map(([a, b]) => ({ before: a, after: b }));
+const questionnaire = (words: string, rows: QaRow[]) => ({
+  words,
+  rows: rows.map((r) => ({ step: r.step, slot: r.slot, question: r.q, options: r.opts ?? null, answer: r.a, own: r.own ?? false })),
+  slots_missing: slotsMissing(rows),
+  round1_count: qaCount(rows, "② 第一轮"),
+  round2_count: qaCount(rows, "④ 第二轮"),
+  qa_count: rows.length,
+  need_text: needText(words, rows),
+});
+const out = {
+  volume_points: { light: VOLUME_KPS["轻度"], medium: VOLUME_KPS["中度"], deep: VOLUME_KPS["深度"] },
+  round2_range: [R2_MIN, R2_MAX],
+  retries: RETRY,
+  max_lessons_per_unit: UNIT_MAX,
+  slots: SLOTS.map(([s]) => s),
+  settings: {
+    lin: { volume: "medium", weekdays: [0, 1, 2, 3, 4], period: "1m", lines: setupLines(LIN_SETUP), volume_line: volumeLine(LIN_SETUP) },
+    zhou: { volume: "deep", weekdays: [], period: "none", lines: setupLines(ZHOU_SETUP), volume_line: volumeLine(ZHOU_SETUP) },
+  },
+  questionnaires: { lin: questionnaire(LIN_WORDS, LIN_QA), zhou: questionnaire(ZHOU_WORDS, ZHOU_QA) },
+  names: NAMES,
+  edges: {
+    draft: edgesOut(E_DRAFT),
+    one: edgesOut(E_ONE),
+    two: edgesOut(E_TWO),
+    checked: edgesOut(E_CHECKED),
+  },
+  map_problems: {
+    draft: checkMap(NAMES, E_DRAFT, LIN_RANGE),
+    one: checkMap(NAMES, E_ONE, LIN_RANGE),
+    two: checkMap(NAMES, E_TWO, LIN_RANGE),
+    checked: checkMap(NAMES, E_CHECKED, LIN_RANGE),
+  },
+  gaps: GAPS.map((g) => ({ kind: g.kind, a: g.a, b: g.b, ruling: RULINGS[`${g.a}|${g.b}`] ?? null })),
+  syllabus: SCHED,
+  syllabus_problems: {
+    draft: checkSched(SCHED_DRAFT, NAMES, E_CHECKED),
+    ok: checkSched(SCHED, NAMES, E_CHECKED),
+  },
+  syllabus_draft: SCHED_DRAFT,
+};
+console.log(JSON.stringify(out, null, 2));
+"""
+
 DOCS: dict[str, Doc] = {
     "course_library": Doc(
         canvas="lemma-course-library-handoff.canvas.tsx",
@@ -155,6 +201,12 @@ DOCS: dict[str, Doc] = {
         end_marker="数据结构和伪代码的文字",
         printer=_SCHEDULING_PRINTER,
         output=BACKEND / "tests" / "course_scheduling" / "fixtures" / "handoff_samples.json",
+    ),
+    "course_builder": Doc(
+        canvas="lemma-sentence-to-schedule-handoff.canvas.tsx",
+        end_marker="小部件",
+        printer=_BUILDER_PRINTER,
+        output=BACKEND / "tests" / "course_builder" / "fixtures" / "handoff_samples.json",
     ),
 }
 

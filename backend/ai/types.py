@@ -16,6 +16,13 @@ T = TypeVar("T")
 class AIUseCase(StrEnum):
     TEXT_CHAT = "text_chat"
     VISION_CHAT = "vision_chat"
+    # 建课流程 (services/course_builder): one use case per AI call of the flow.
+    COURSE_INTAKE = "course_intake"
+    COURSE_FOLLOWUP = "course_followup"
+    COURSE_MAP_DRAW = "course_map_draw"
+    COURSE_MAP_REDRAW = "course_map_redraw"
+    COURSE_MAP_RULING = "course_map_ruling"
+    COURSE_SYLLABUS = "course_syllabus"
 
 
 class ChatMessage(BaseModel):

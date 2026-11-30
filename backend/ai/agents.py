@@ -49,7 +49,19 @@ _AGENTS: dict[AIUseCase, Agent[LemmaDeps, str]] = {
     AIUseCase.TEXT_CHAT: text_chat_agent,
 }
 
-_STRUCTURED_AGENTS: dict[AIUseCase, Agent[LemmaDeps, Any]] = {}
+# The output type is set per run (generate passes the caller's model, or a
+# checked output function), so the construction-time type is a placeholder.
+_STRUCTURED_AGENTS: dict[AIUseCase, Agent[LemmaDeps, Any]] = {
+    use_case: _build_structured_agent(str)
+    for use_case in (
+        AIUseCase.COURSE_INTAKE,
+        AIUseCase.COURSE_FOLLOWUP,
+        AIUseCase.COURSE_MAP_DRAW,
+        AIUseCase.COURSE_MAP_REDRAW,
+        AIUseCase.COURSE_MAP_RULING,
+        AIUseCase.COURSE_SYLLABUS,
+    )
+}
 
 
 def agent_for(use_case: AIUseCase) -> Agent[LemmaDeps, str]:

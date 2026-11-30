@@ -5,7 +5,8 @@ consistent. It never calls AI, the schedule, or any other system.
 This module is the only public entry. Code outside the package imports from
 here, never from the inner modules, and never touches the course tables
 (models/course*.py) directly. Writes go through the six actions, reads
-through the five queries.
+through the five queries; check_knowledge_map and check_syllabus_with_map
+are pure checks a caller can run without a database session.
 
 Callers state who is asking (user_id); the library filters by it, so "not
 yours" and "not there" look the same.
@@ -20,7 +21,7 @@ from services.course_library.actions import (
     write_qa_pairs,
     write_syllabus,
 )
-from services.course_library.checks import check_knowledge_map
+from services.course_library.checks import check_knowledge_map, check_syllabus_with_map
 from services.course_library.errors import (
     COURSE_CONFIRMED,
     COURSE_DELETED,
@@ -99,6 +100,7 @@ __all__ = [
     "UnitInput",
     "check_knowledge_map",
     "check_syllabus",
+    "check_syllabus_with_map",
     "confirm_course",
     "create_course",
     "delete_course",

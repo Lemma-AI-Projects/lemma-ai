@@ -2,6 +2,7 @@
 
 import uuid
 
+from services.course_library import EdgeInput, KnowledgeMapInput, check_syllabus_with_map
 from services.course_library.checks import knowledge_map_problems, syllabus_problems
 from services.course_library.derived import lesson_weight, number_lessons
 from services.course_library.guards import CourseState, verdict
@@ -39,6 +40,21 @@ def test_map_checks_match_doc() -> None:
 
 def test_syllabus_checks_match_doc() -> None:
     assert _syllabus_cases() == samples()["syllabus_cases"]
+
+
+def test_pure_syllabus_entry_gives_the_same_findings() -> None:
+    """check_syllabus_with_map (no database) runs the same check as
+    check_syllabus / write_syllabus against the stored map."""
+    knowledge_map = KnowledgeMapInput(
+        points=[f"  {name} " for name in names()],
+        edges=[EdgeInput(before=a, after=b) for a, b in edges()],
+    )
+    pure = {
+        "ok": check_syllabus_with_map(syllabus(), knowledge_map),
+        "missing_slope": check_syllabus_with_map(syllabus(_drop_slope), knowledge_map),
+        "swapped_in_lesson_6": check_syllabus_with_map(syllabus(_reorder), knowledge_map),
+    }
+    assert pure == _syllabus_cases() == samples()["syllabus_cases"]
 
 
 def _reply(problems: list[str]) -> str:

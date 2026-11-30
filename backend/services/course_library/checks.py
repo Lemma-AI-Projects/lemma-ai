@@ -179,3 +179,14 @@ def check_knowledge_map(knowledge_map: KnowledgeMapInput) -> list[str]:
     write_knowledge_map. Writes nothing."""
     points, edges = canonical_map(knowledge_map)
     return knowledge_map_problems(points, edges)
+
+
+def check_syllabus_with_map(
+    syllabus: SyllabusInput, knowledge_map: KnowledgeMapInput
+) -> list[str]:
+    """检查课表 against a map the caller already holds (e.g. read before an
+    AI call), without touching the database. Same check as check_syllabus /
+    write_syllabus, so for the course's stored map the findings are
+    identical."""
+    points, edges = canonical_map(knowledge_map)
+    return syllabus_problems(canonical_syllabus(syllabus), points, edges)

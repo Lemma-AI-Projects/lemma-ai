@@ -3,6 +3,10 @@
 Prompt text lives only in ai/prompts/templates/ (rules 第八章: no hardcoded
 prompts in business code). Templates use $placeholders; unknown placeholders
 are left untouched so adding a variable never breaks existing templates.
+
+Per use case: `<use_case>.system.txt` (always) and, for callers that build
+the user prompt from data, `<use_case>.user.txt`. `check_failed.txt` is the
+message handed back to a model whose output failed the caller's check.
 """
 
 from functools import lru_cache
@@ -16,8 +20,8 @@ _TEMPLATES_DIR = Path(__file__).parent / "templates"
 
 
 @lru_cache(maxsize=None)
-def _load(name: str) -> Template:
-    path = _TEMPLATES_DIR / f"{name}.system.txt"
+def _load(filename: str) -> Template:
+    path = _TEMPLATES_DIR / filename
     if not path.is_file():
         raise AIConfigError(f"prompt template not found: {path.name}")
     return Template(path.read_text(encoding="utf-8").strip())
@@ -26,4 +30,16 @@ def _load(name: str) -> Template:
 def render_system_prompt(
     use_case: AIUseCase, variables: dict[str, str] | None = None
 ) -> str:
-    return _load(use_case.value).safe_substitute(variables or {})
+    return _load(f"{use_case.value}.system.txt").safe_substitute(variables or {})
+
+
+def render_user_prompt(use_case: AIUseCase, variables: dict[str, str]) -> str:
+    """The user prompt for a use case, filled from the caller's data."""
+    return _load(f"{use_case.value}.user.txt").safe_substitute(variables)
+
+
+def render_check_failed(problems: list[str]) -> str:
+    """What the model is told when its output failed the caller's check."""
+    return _load("check_failed.txt").safe_substitute(
+        problems="\n".join(f"- {problem}" for problem in problems)
+    )

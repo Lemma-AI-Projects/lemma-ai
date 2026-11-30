@@ -3,6 +3,7 @@
 from models.ai_conversation import AiConversation, AiMessage
 from models.ai_usage_log import AiUsageLog
 from models.course import Course
+from models.course_build import CourseBuild
 from models.course_knowledge import CourseKnowledgeEdge, CourseKnowledgePoint
 from models.course_schedule_plan import CourseSchedulePlan
 from models.course_syllabus import CourseChapter, CourseLesson, CourseUnit
@@ -22,6 +23,7 @@ __all__ = [
     "AiMessage",
     "AiUsageLog",
     "Course",
+    "CourseBuild",
     "CourseChapter",
     "CourseKnowledgeEdge",
     "CourseKnowledgePoint",

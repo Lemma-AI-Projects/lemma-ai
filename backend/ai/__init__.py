@@ -14,12 +14,14 @@ from ai.errors import (
     AIConfigError,
     AIError,
     AIFallbackExhausted,
+    AIOutputRejectedError,
     AIProviderError,
     AIRateLimitError,
     AITimeoutError,
     UnsupportedCapabilityError,
 )
 from ai.model_factory import init_http_client, shutdown_http_client
+from ai.prompts.registry import render_user_prompt
 from ai.skills import validate_skills
 from ai.streaming import encode_chunk
 from ai.tools import (
@@ -67,6 +69,7 @@ __all__ = [
     "AIConfigError",
     "AIError",
     "AIFallbackExhausted",
+    "AIOutputRejectedError",
     "AIProviderError",
     "AIRateLimitError",
     "AIResponse",
@@ -84,6 +87,7 @@ __all__ = [
     "ai_client",
     "encode_chunk",
     "init_ai_runtime",
+    "render_user_prompt",
     "shutdown_ai_runtime",
     "tool_spec",
 ]

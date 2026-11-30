@@ -43,6 +43,7 @@ MODEL_OWNERS: dict[str, str] = {
     "models.schedule_task": "services.schedule",
     "models.schedule_overdue_record": "services.schedule",
     "models.course_schedule_plan": "services.course_scheduling",
+    "models.course_build": "services.course_builder",
 }
 # Exceptions written in rules.md: models/__init__.py, alembic/, scripts/,
 # tests/ may import models, so only these are scanned for rule 3.
@@ -70,13 +71,24 @@ PURE_MODULES = frozenset(
         "services.schedule.derived",
         "services.course_scheduling.periods",
         "services.course_scheduling.algorithm",
+        "services.course_builder.types",
+        "services.course_builder.settings",
+        "services.course_builder.questionnaire",
+        "services.course_builder.map_checks",
+        "services.course_builder.cross_check",
+        "services.course_builder.syllabus_checks",
+        "services.course_builder.texts",
+        "services.course_builder.steps",
+        # Calls AI; no database while a model runs.
+        "services.course_builder.ai_steps",
     }
 )
 IMPURE_PREFIXES = ("sqlalchemy", "core", "models")
 
 # Existing packages the new units must not reach into.
 FORBIDDEN_FOR_NEW = ("qbank", "tasks", "api")
-AI_ALLOWED_UNITS = frozenset({"services.course_builder"})
+# The one module of the new units that may import ai.
+AI_CALLERS = frozenset({"services.course_builder.ai_steps"})
 
 PRODUCT_PARAMS = "services.product_params"
 SECTION_OWNERS: dict[str, str] = {
@@ -271,7 +283,7 @@ def rule_no_commit(modules: dict[str, Module]) -> list[str]:
 
 def rule_existing_code(modules: dict[str, Module]) -> list[str]:
     """7. New units don't use existing services, qbank, tasks or api; only the
-    course builder may use ai."""
+    course builder's ai_steps may use ai."""
     known = set(modules)
     problems = []
     for module in modules.values():
@@ -287,7 +299,7 @@ def rule_existing_code(modules: dict[str, Module]) -> list[str]:
                 and target != PRODUCT_PARAMS
             )
             forbidden = any(_under(target, root) for root in FORBIDDEN_FOR_NEW)
-            ai = _under(target, "ai") and unit not in AI_ALLOWED_UNITS
+            ai = _under(target, "ai") and module.name not in AI_CALLERS
             if old_service or forbidden or ai:
                 problems.append(f"{module.name}:{imp.line} imports {target}")
     return problems

@@ -3,6 +3,7 @@ from fastapi import APIRouter
 from api.v1 import (
     chat,
     conversations,
+    course_builds,
     courses,
     graphs,
     health,
@@ -23,4 +24,5 @@ api_router.include_router(graphs.router)
 api_router.include_router(question_sets.router)
 api_router.include_router(qbank_admin.router)
 api_router.include_router(courses.router)
+api_router.include_router(course_builds.router)
 api_router.include_router(schedule.router)

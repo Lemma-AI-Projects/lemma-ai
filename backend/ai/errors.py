@@ -51,6 +51,29 @@ class AIFallbackExhausted(AIError):
     code = "ai_fallback_exhausted"
 
 
+class AIOutputRejectedError(AIError):
+    """The model's output still failed the caller's check (or could not be
+    read as the output structure) after every allowed redo. `problems` holds
+    the last check's findings verbatim, so the caller can show or log them."""
+
+    code = "ai_output_rejected"
+
+    def __init__(self, message: str, *, problems: list[str], raw: Any = None) -> None:
+        super().__init__(message, raw=raw)
+        self.problems = problems
+
+
+# Shown as the problem when the output never matched the structure at all.
+OUTPUT_UNREADABLE = "AI 交出的内容读不出来：不符合约定的数据结构"
+
+
+def is_output_retries_exhausted(exc: BaseException) -> bool:
+    """The framework gave up after the per-run output retry budget."""
+    return isinstance(exc, UnexpectedModelBehavior) and str(exc).startswith(
+        "Exceeded maximum output retries"
+    )
+
+
 # Transient failures worth an automatic retry: timeouts (incl. the gateway's
 # ~60s stream cutoff mapped below) and rate limits. Provider VERDICTS (4xx —
 # e.g. the 1M-token cap 400) stay `ai_provider_error` and are terminal.

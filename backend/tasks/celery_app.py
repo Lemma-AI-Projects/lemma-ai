@@ -26,6 +26,7 @@ celery_app = Celery(
     include=[
         "tasks.question_set_build",
         "tasks.qbank_catalog_sync",
+        "tasks.course_build",
     ],
 )
 

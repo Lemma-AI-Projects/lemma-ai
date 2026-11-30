@@ -44,6 +44,7 @@ class UsageTracker:
     routes: tuple[ModelRoute, ...]
     user_id: str | None = None
     conversation_id: str | None = None
+    course_id: str | None = None
     started_at: float = field(default_factory=time.monotonic)
     # Failed attempts so far == index of the route currently being tried,
     # because the fallback chain is ordered by route priority.
@@ -72,6 +73,7 @@ def start_tracking(
     *,
     user_id: str | None = None,
     conversation_id: str | None = None,
+    course_id: str | None = None,
 ) -> UsageTracker:
     tracker = UsageTracker(
         trace_id=uuid.uuid4().hex,
@@ -79,6 +81,7 @@ def start_tracking(
         routes=routes,
         user_id=user_id,
         conversation_id=conversation_id,
+        course_id=course_id,
     )
     _tracker_var.set(tracker)
     return tracker
@@ -89,9 +92,15 @@ def current_tracker() -> UsageTracker | None:
 
 
 async def record_failure(
-    tracker: UsageTracker, *, error: Exception, will_fallback: bool
+    tracker: UsageTracker,
+    *,
+    error: BaseException,
+    will_fallback: bool,
+    usage: TokenUsage | None = None,
 ) -> None:
-    """One row per failed attempt, written BEFORE switching to the next route."""
+    """One row per failed attempt, written BEFORE switching to the next route.
+    `usage` carries tokens already spent when the caller knows them (e.g. a
+    structured run whose output kept failing the check)."""
     route = tracker.current_route
     await _emit(
         tracker,
@@ -99,8 +108,8 @@ async def record_failure(
         success=False,
         error_type=type(error).__name__,
         actual_model=getattr(error, "model_name", None),
-        usage=None,
-        usage_missing=True,
+        usage=usage,
+        usage_missing=usage is None or not usage.total_tokens,
         request_id=None,
     )
     tracker.recorded_failures += 1
@@ -110,12 +119,17 @@ async def record_failure(
         tracker.finished = True
 
 
-async def ensure_failure_recorded(tracker: UsageTracker, *, error: Exception) -> None:
-    """Facade-level catch: record the failure unless the fallback hook already did."""
+async def ensure_failure_recorded(
+    tracker: UsageTracker, *, error: BaseException, usage: TokenUsage | None = None
+) -> None:
+    """Facade-level catch: record the failure unless the fallback hook already
+    did. Tokens the caller knows were spent still get their row: the hook's
+    rows carry none, so a run that failed over and then had its output
+    rejected would otherwise lose the billed tokens."""
     if tracker.finished:
         return
-    if tracker.recorded_failures == 0:
-        await record_failure(tracker, error=error, will_fallback=False)
+    if tracker.recorded_failures == 0 or (usage is not None and usage.total_tokens):
+        await record_failure(tracker, error=error, will_fallback=False, usage=usage)
     tracker.finished = True
 
 
@@ -205,18 +219,26 @@ async def _emit(
     }
     logger.info("ai_usage %s", json.dumps(record, ensure_ascii=False, default=str))
     await _persist(
-        record, user_id=tracker.user_id, conversation_id=tracker.conversation_id
+        record,
+        user_id=tracker.user_id,
+        conversation_id=tracker.conversation_id,
+        course_id=tracker.course_id,
     )
 
 
 async def _persist(
-    record: dict[str, Any], *, user_id: str | None, conversation_id: str | None
+    record: dict[str, Any],
+    *,
+    user_id: str | None,
+    conversation_id: str | None,
+    course_id: str | None = None,
 ) -> None:
     try:
         row = AiUsageLog(
             **record,
             user_id=uuid.UUID(user_id) if user_id else None,
             conversation_id=uuid.UUID(conversation_id) if conversation_id else None,
+            course_id=uuid.UUID(course_id) if course_id else None,
         )
         # Hard cap: generate()-style callers await this inline, so a dead
         # connection must cost seconds, not a TCP timeout (6-30 事故: 53s 阻塞).

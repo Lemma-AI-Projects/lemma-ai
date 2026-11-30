@@ -1,0 +1,160 @@
+"""Storage of build records (course_builds). The only module touching the
+table. Reads select columns (always fresh) together with the database's
+now(), so lease checks use one clock whichever machine reads. Writes are
+Core statements inside the caller's transaction scope."""
+
+import uuid
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+
+from sqlalchemy import func, select, update
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from core.transaction import limit_lock_wait
+from models.course_build import CourseBuild
+from services.course_builder.types import RunState, Work
+
+_B = CourseBuild
+_COLUMNS = (
+    _B.course_id,
+    _B.user_id,
+    _B.run_status,
+    _B.run_id,
+    _B.lease_until,
+    _B.error_code,
+    _B.error_problems_json,
+    _B.work_json,
+    _B.updated_at,
+    func.now().label("now"),
+)
+
+
+@dataclass(frozen=True)
+class BuildRow:
+    course_id: uuid.UUID
+    user_id: uuid.UUID
+    run: RunState
+    work: Work
+    updated_at: datetime
+    now: datetime  # the database's clock at the read
+
+
+async def read(
+    db: AsyncSession,
+    *,
+    course_id: uuid.UUID,
+    user_id: uuid.UUID | None = None,
+    lock: bool = False,
+) -> BuildRow | None:
+    """The build, or None (none, or not the caller's when user_id is given).
+    lock=True: SELECT ... FOR UPDATE with the wait limit — the first lock in
+    the order course_builds row -> course row -> schedule lock."""
+    stmt = select(*_COLUMNS).where(_B.course_id == course_id)
+    if user_id is not None:
+        stmt = stmt.where(_B.user_id == user_id)
+    if lock:
+        await limit_lock_wait(db)
+        stmt = stmt.with_for_update(of=_B)
+    row = (await db.execute(stmt)).one_or_none()
+    if row is None:
+        return None
+    return BuildRow(
+        course_id=row.course_id,
+        user_id=row.user_id,
+        run=RunState(
+            status=row.run_status,
+            run_id=row.run_id,
+            lease_until=row.lease_until,
+            error_code=row.error_code,
+            error_problems=list(row.error_problems_json or []),
+        ),
+        work=Work.model_validate(row.work_json or {}),
+        updated_at=row.updated_at,
+        now=row.now,
+    )
+
+
+async def find_by_request(
+    db: AsyncSession, *, user_id: uuid.UUID, request_id: str
+) -> uuid.UUID | None:
+    return (
+        await db.execute(
+            select(_B.course_id).where(_B.user_id == user_id, _B.request_id == request_id)
+        )
+    ).scalar_one_or_none()
+
+
+def _lease(seconds: float) -> object:
+    return func.now() + timedelta(seconds=seconds)
+
+
+async def insert_running(
+    db: AsyncSession,
+    *,
+    course_id: uuid.UUID,
+    user_id: uuid.UUID,
+    request_id: str | None,
+    run_id: uuid.UUID,
+    lease_s: float,
+) -> None:
+    await db.execute(
+        insert(_B).values(
+            course_id=course_id,
+            user_id=user_id,
+            request_id=request_id,
+            run_status="running",
+            run_id=run_id,
+            lease_until=_lease(lease_s),
+        )
+    )
+
+
+async def start_run(
+    db: AsyncSession, *, course_id: uuid.UUID, run_id: uuid.UUID, lease_s: float
+) -> None:
+    """A new run: running under a new run_id, failure cleared."""
+    await db.execute(
+        update(_B)
+        .where(_B.course_id == course_id)
+        .values(
+            run_status="running",
+            run_id=run_id,
+            lease_until=_lease(lease_s),
+            error_code=None,
+            error_problems_json=None,
+        )
+    )
+
+
+async def renew_lease(db: AsyncSession, *, course_id: uuid.UUID, lease_s: float) -> None:
+    await db.execute(update(_B).where(_B.course_id == course_id).values(lease_until=_lease(lease_s)))
+
+
+async def finish_run(db: AsyncSession, *, course_id: uuid.UUID) -> None:
+    """Nothing running: the build waits for the user, or is done."""
+    await db.execute(
+        update(_B)
+        .where(_B.course_id == course_id)
+        .values(run_status="idle", run_id=None, lease_until=None, error_code=None, error_problems_json=None)
+    )
+
+
+async def fail_run(
+    db: AsyncSession, *, course_id: uuid.UUID, code: str, problems: list[str]
+) -> None:
+    """Failed at the current step. run_id is kept, so a re-delivered task of
+    the same run still finds the run over and exits."""
+    await db.execute(
+        update(_B)
+        .where(_B.course_id == course_id)
+        .values(run_status="failed", lease_until=None, error_code=code, error_problems_json=problems or None)
+    )
+
+
+async def save_work(db: AsyncSession, *, course_id: uuid.UUID, work: Work) -> None:
+    await db.execute(
+        update(_B)
+        .where(_B.course_id == course_id)
+        .values(work_json=work.model_dump(mode="json", exclude_none=True))
+    )

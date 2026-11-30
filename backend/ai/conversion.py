@@ -3,9 +3,11 @@
 Stateless thin functions; nothing here talks to the network or the database.
 """
 
+from collections.abc import Callable
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
+from pydantic_ai import ModelRetry
 from pydantic_ai.messages import (
     ModelMessage,
     ModelMessagesTypeAdapter,
@@ -17,6 +19,7 @@ from pydantic_ai.messages import (
     TextPartDelta,
     UserPromptPart,
 )
+from pydantic_ai.output import NativeOutput
 from pydantic_ai.tools import Tool as PydanticTool
 from pydantic_ai.toolsets import FunctionToolset
 from pydantic_ai.usage import RunUsage
@@ -37,10 +40,14 @@ def split_history_and_prompt(
     """
     if not messages or messages[-1].role != "user":
         raise ValueError("conversation must end with a user message")
+    return to_history(messages[:-1]), _text_content(messages[-1])
 
-    prompt = _text_content(messages[-1])
+
+def to_history(messages: list[ChatMessage]) -> list[ModelMessage]:
+    """Boundary messages -> framework history (system messages dropped, see
+    split_history_and_prompt)."""
     history: list[ModelMessage] = []
-    for message in messages[:-1]:
+    for message in messages:
         if message.role == "system":
             continue
         text = _text_content(message)
@@ -48,7 +55,41 @@ def split_history_and_prompt(
             history.append(ModelRequest(parts=[UserPromptPart(content=text)]))
         else:
             history.append(ModelResponse(parts=[TextPart(content=text)]))
-    return history, prompt
+    return history
+
+
+def structured_output(
+    output_type: type[Any],
+    check: Callable[[Any], list[str]] | None,
+    *,
+    last_problems: list[str],
+    retry_message: Callable[[list[str]], str],
+) -> NativeOutput[Any]:
+    """The caller's output structure (plus its check) for one structured run.
+
+    Native mode — the provider's JSON-schema response format — not a tool
+    call: through AiHubMix's OpenAI-compatible endpoint Gemini answers the
+    output tool with empty arguments ({}) whenever the schema nests objects
+    (verified 2026-11-30, also with $defs inlined), while the response
+    format comes back complete.
+
+    With a check, the structure is wrapped in an output function: a
+    non-empty check result raises ModelRetry, so the framework hands the
+    findings back to the model within the same run (counted against the
+    run's output retries). The latest findings are kept in last_problems for
+    the caller's error once the budget runs out."""
+    if check is None:
+        return NativeOutput(output_type, name="final_result")
+
+    def finish(value: Any) -> Any:
+        problems = list(check(value))
+        last_problems[:] = problems
+        if problems:
+            raise ModelRetry(retry_message(problems))
+        return value
+
+    finish.__annotations__ = {"value": output_type, "return": output_type}
+    return NativeOutput(finish, name="final_result")
 
 
 def _text_content(message: ChatMessage) -> str:

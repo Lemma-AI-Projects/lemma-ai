@@ -17,14 +17,14 @@ if the framework ever has to go, only the inside of this package changes.
 
 import asyncio
 import contextlib
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from typing import Any
 
 from pydantic_ai import Agent
 from pydantic_ai.messages import ModelMessage
 from pydantic_ai.models import Model
 
-from pydantic_ai.usage import UsageLimits
+from pydantic_ai.usage import RunUsage, UsageLimits
 
 from ai.agents import LemmaDeps, agent_for, structured_agent_for
 from ai.config import routes_for
@@ -36,11 +36,18 @@ from ai.conversion import (
     serialize_turn,
     split_history_and_prompt,
     stream_response_deltas,
+    structured_output,
+    to_history,
     to_pydantic_toolset,
     to_token_usage,
 )
-from ai.errors import map_framework_error
-from ai.prompts.registry import render_system_prompt
+from ai.errors import (
+    OUTPUT_UNREADABLE,
+    AIOutputRejectedError,
+    is_output_retries_exhausted,
+    map_framework_error,
+)
+from ai.prompts.registry import render_check_failed, render_system_prompt
 from ai.routing import resolve
 from ai.tools.types import ToolBinding
 from ai.types import (
@@ -421,12 +428,27 @@ class AIClient:
         *,
         user_id: str | None = None,
         prompt_vars: dict[str, str] | None = None,
+        history: list[ChatMessage] | None = None,
+        check: Callable[[T], list[str]] | None = None,
+        retries: int | None = None,
+        course_id: str | None = None,
     ) -> T:
         """Structured generation: one-shot prompt -> a validated pydantic model.
 
         Same facade discipline as chat — render prompt, resolve route,
         run, map errors, account usage (ai_usage_logs) — but the framework's
         structured output is handed back as our own model.
+
+        history:  earlier turns placed before `prompt` (e.g. handing a draft
+                  back to the model that drew it).
+        check:    pure function over the parsed output returning problem
+                  texts; non-empty -> the problems go back to the model and it
+                  redoes the output. Must not touch the database (the call
+                  holds no connection while the model runs).
+        retries:  how many redos (failed check or unreadable output) before
+                  giving up with AIOutputRejectedError carrying the last
+                  problems. None = the framework default.
+        course_id: written to the usage ledger with every attempt.
         """
         response = await self.generate_with_response(
             use_case,
@@ -434,6 +456,10 @@ class AIClient:
             output_type,
             user_id=user_id,
             prompt_vars=prompt_vars,
+            history=history,
+            check=check,
+            retries=retries,
+            course_id=course_id,
         )
         return response.output
 
@@ -445,8 +471,13 @@ class AIClient:
         *,
         user_id: str | None = None,
         prompt_vars: dict[str, str] | None = None,
+        history: list[ChatMessage] | None = None,
+        check: Callable[[T], list[str]] | None = None,
+        retries: int | None = None,
+        course_id: str | None = None,
     ) -> AIStructuredResponse[T]:
-        """Structured generation with boundary metadata for opt-in callers."""
+        """Structured generation with boundary metadata for opt-in callers.
+        Keyword arguments as in generate()."""
         agent = structured_agent_for(use_case)
         routes = routes_for(use_case)
         deps = LemmaDeps(
@@ -454,13 +485,47 @@ class AIClient:
             user_id=user_id,
         )
         model = resolve(use_case)
-        tracker = start_tracking(use_case, routes, user_id=user_id)
+        tracker = start_tracking(
+            use_case, routes, user_id=user_id, course_id=course_id
+        )
+        last_problems: list[str] = []
+        run_output = structured_output(
+            output_type,
+            check,
+            last_problems=last_problems,
+            retry_message=render_check_failed,
+        )
+        # Passed in so tokens spent by redone attempts are known on failure.
+        run_usage = RunUsage()
         try:
             result = await agent.run(
-                prompt, output_type=output_type, model=model, deps=deps
+                prompt,
+                output_type=run_output,
+                model=model,
+                deps=deps,
+                message_history=to_history(history) if history else None,
+                retries=retries,
+                usage=run_usage,
             )
+        except asyncio.CancelledError as exc:
+            # Task timeout / worker shutdown: the attempt was still billed.
+            # spawn_protected for the same reason as the stream finalizers.
+            aio.spawn_protected(
+                ensure_failure_recorded(
+                    tracker, error=exc, usage=to_token_usage(run_usage)
+                )
+            )
+            raise
         except Exception as exc:
-            await ensure_failure_recorded(tracker, error=exc)
+            await ensure_failure_recorded(
+                tracker, error=exc, usage=to_token_usage(run_usage)
+            )
+            if is_output_retries_exhausted(exc):
+                raise AIOutputRejectedError(
+                    f"{use_case.value}: output rejected after all redos",
+                    problems=list(last_problems) or [OUTPUT_UNREADABLE],
+                    raw=exc,
+                ) from exc
             raise map_framework_error(exc) from exc
 
         token_usage = to_token_usage(result.usage)

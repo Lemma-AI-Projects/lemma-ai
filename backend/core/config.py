@@ -2,16 +2,47 @@ from functools import lru_cache
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+_CHAT_MODELS = ("gemini-3.1-flash-lite", "google/gemini-2.5-flash")
+# 建课: the same model on both platforms (names as each platform's model list
+# gives them, checked 2026-11-30).
+_COURSE_MODELS = ("deepseek-v4.1-flash-1017", "deepseek/deepseek-v4.1-flash-1017")
+
+
+def _default_chain(timeout_s: int, models: tuple[str, str]) -> list[dict[str, object]]:
+    aihubmix_model, openrouter_model = models
+    return [
+        {
+            "platform": "aihubmix",
+            "adapter": "openai_compatible",
+            "model": aihubmix_model,
+            "priority": 0,
+            "timeout_s": timeout_s,
+        },
+        {
+            "platform": "openrouter",
+            "adapter": "openrouter",
+            "model": openrouter_model,
+            "priority": 1,
+            "timeout_s": timeout_s,
+        },
+    ]
+
+
 # Default routing table: AiHubMix primary, OpenRouter backup (one fallback chain
-# per use case, lower priority wins). Schema and validation live in ai/config.py.
-_DEFAULT_AI_ROUTES_JSON = (
-    '{"text_chat": ['
-    '{"platform": "aihubmix", "adapter": "openai_compatible",'
-    ' "model": "gemini-3.1-flash-lite", "priority": 0, "timeout_s": 30},'
-    ' {"platform": "openrouter", "adapter": "openrouter",'
-    ' "model": "google/gemini-2.5-flash", "priority": 1, "timeout_s": 30}'
-    "]}"
-)
+# per use case, lower priority wins). AI_ROUTES_JSON overrides it per use case
+# (a use case it names is replaced whole; the others keep these defaults).
+# Schema and validation live in ai/config.py.
+# 建课: drawing the map, redrawing edges and arranging the syllabus produce
+# long structured answers in one non-streamed call, hence the longer timeout.
+DEFAULT_AI_ROUTES: dict[str, list[dict[str, object]]] = {
+    "text_chat": _default_chain(30, _CHAT_MODELS),
+    "course_intake": _default_chain(30, _COURSE_MODELS),
+    "course_followup": _default_chain(30, _COURSE_MODELS),
+    "course_map_draw": _default_chain(60, _COURSE_MODELS),
+    "course_map_redraw": _default_chain(60, _COURSE_MODELS),
+    "course_map_ruling": _default_chain(30, _COURSE_MODELS),
+    "course_syllabus": _default_chain(60, _COURSE_MODELS),
+}
 
 
 class Settings(BaseSettings):
@@ -34,7 +65,8 @@ class Settings(BaseSettings):
     aihubmix_api_key: str
     aihubmix_openai_base_url: str = "https://aihubmix.com/v1"
     ai_default_timeout_seconds: float = 30
-    ai_routes_json: str = _DEFAULT_AI_ROUTES_JSON
+    # Per-use-case overrides of DEFAULT_AI_ROUTES; empty = defaults only.
+    ai_routes_json: str = ""
 
     redis_url: str = "redis://localhost:6379/0"
 

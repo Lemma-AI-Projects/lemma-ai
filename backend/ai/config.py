@@ -1,7 +1,8 @@
 """Routing-table parsing and startup validation.
 
 Env reading stays in core/config.py (the single Settings truth); this module
-only turns AI_ROUTES_JSON into typed ModelRoute lists and checks at startup
+only turns the default table plus AI_ROUTES_JSON overrides into typed
+ModelRoute lists and checks at startup
 that every referenced channel is usable. The routing table is the one truth
 for "use case -> model -> platform" (终稿 2.2 配置边界).
 """
@@ -14,7 +15,7 @@ from pydantic import ValidationError
 
 from ai.errors import AIConfigError
 from ai.types import AIUseCase, ModelRoute
-from core.config import settings
+from core.config import DEFAULT_AI_ROUTES, settings
 
 logger = logging.getLogger(__name__)
 
@@ -36,13 +37,17 @@ _PLATFORM_API_KEYS = {
 
 @lru_cache(maxsize=1)
 def get_routes() -> dict[AIUseCase, tuple[ModelRoute, ...]]:
-    """Parse AI_ROUTES_JSON into priority-sorted route chains per use case."""
-    try:
-        raw = json.loads(settings.ai_routes_json)
-    except json.JSONDecodeError as exc:
-        raise AIConfigError(f"AI_ROUTES_JSON is not valid JSON: {exc}") from exc
-    if not isinstance(raw, dict):
-        raise AIConfigError("AI_ROUTES_JSON must be a JSON object keyed by use case")
+    """Built-in defaults (core/config.DEFAULT_AI_ROUTES) with AI_ROUTES_JSON
+    laid over them per use case, as priority-sorted route chains."""
+    raw: dict[str, object] = dict(DEFAULT_AI_ROUTES)
+    if settings.ai_routes_json.strip():
+        try:
+            overrides = json.loads(settings.ai_routes_json)
+        except json.JSONDecodeError as exc:
+            raise AIConfigError(f"AI_ROUTES_JSON is not valid JSON: {exc}") from exc
+        if not isinstance(overrides, dict):
+            raise AIConfigError("AI_ROUTES_JSON must be a JSON object keyed by use case")
+        raw.update(overrides)
 
     routes: dict[AIUseCase, tuple[ModelRoute, ...]] = {}
     for key, entries in raw.items():
