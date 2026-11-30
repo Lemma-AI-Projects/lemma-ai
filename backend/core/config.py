@@ -28,20 +28,29 @@ def _default_chain(timeout_s: int, models: tuple[str, str]) -> list[dict[str, ob
     ]
 
 
+def _primary_only(timeout_s: int, models: tuple[str, str]) -> list[dict[str, object]]:
+    return _default_chain(timeout_s, models)[:1]
+
+
 # Default routing table: AiHubMix primary, OpenRouter backup (one fallback chain
 # per use case, lower priority wins). AI_ROUTES_JSON overrides it per use case
 # (a use case it names is replaced whole; the others keep these defaults).
 # Schema and validation live in ai/config.py.
-# 建课: drawing the map, redrawing edges and arranging the syllabus produce
-# long structured answers in one non-streamed call, hence the longer timeout.
+# 建课: drawing the map, redrawing edges, ruling and arranging the syllabus
+# each produce a long structured answer in one non-streamed call; measured
+# 2026-12-01 on deepseek-v4.1-flash-1017: drawing 70-90 s, redrawing ~50 s,
+# ruling over 30 s. These four run on AiHubMix only: OpenRouter's structured
+# output fails for them, so a backup attempt would only add waiting before the
+# same failure.
+# The course chat (课程生成模式) runs on the 建课 model; 60 s because the
+# timeout also bounds the wait for a streamed chunk while the model thinks.
 DEFAULT_AI_ROUTES: dict[str, list[dict[str, object]]] = {
     "text_chat": _default_chain(30, _CHAT_MODELS),
-    "course_intake": _default_chain(30, _COURSE_MODELS),
-    "course_followup": _default_chain(30, _COURSE_MODELS),
-    "course_map_draw": _default_chain(60, _COURSE_MODELS),
-    "course_map_redraw": _default_chain(60, _COURSE_MODELS),
-    "course_map_ruling": _default_chain(30, _COURSE_MODELS),
-    "course_syllabus": _default_chain(60, _COURSE_MODELS),
+    "course_chat": _default_chain(60, _COURSE_MODELS),
+    "course_map_draw": _primary_only(180, _COURSE_MODELS),
+    "course_map_redraw": _primary_only(120, _COURSE_MODELS),
+    "course_map_ruling": _primary_only(120, _COURSE_MODELS),
+    "course_syllabus": _primary_only(180, _COURSE_MODELS),
 }
 
 
@@ -67,6 +76,9 @@ class Settings(BaseSettings):
     ai_default_timeout_seconds: float = 30
     # Per-use-case overrides of DEFAULT_AI_ROUTES; empty = defaults only.
     ai_routes_json: str = ""
+    # Bind the questionnaire tool in ordinary chat. Off until the frontend
+    # renders questionnaire cards; the course chat binds it regardless.
+    chat_questionnaire_enabled: bool = False
 
     redis_url: str = "redis://localhost:6379/0"
 

@@ -15,10 +15,8 @@ from services.course_scheduling import LessonDate
 _USER = CurrentUser(id=uuid.UUID("11111111-1111-1111-1111-111111111111"), email=None)
 _ID = uuid.uuid4()
 _ENDPOINTS = [
-    ("post", "/api/v1/courses"),
     ("get", "/api/v1/courses"),
     ("get", f"/api/v1/courses/{_ID}/build"),
-    ("put", f"/api/v1/courses/{_ID}/build/questionnaire/rounds/1/answers"),
     ("post", f"/api/v1/courses/{_ID}/build/retry"),
     ("post", f"/api/v1/courses/{_ID}/build/confirm"),
     ("get", f"/api/v1/courses/{_ID}/schedule"),
@@ -39,37 +37,26 @@ def test_requires_a_token(method: str, url: str) -> None:
     assert TestClient(app).request(method, url).status_code == 401
 
 
+def _course_chat(text: str = "想学", **course_build: object) -> dict[str, object]:
+    return {"messages": [{"role": "user", "content": text}], "courseBuild": course_build}
+
+
 @pytest.mark.parametrize(
     "body",
     [
-        {},
-        {"text": ""},
-        {"text": "x" * 2001},
-        {"text": "想学", "volume": "huge"},
-        {"text": "想学", "schedule": {"weekdays": [0, 0], "period": "2w", "endDate": ""}},
-        {"text": "想学", "schedule": {"weekdays": [7], "period": "2w", "endDate": ""}},
-        {"text": "想学", "schedule": {"weekdays": [0], "period": "3w", "endDate": ""}},
-        {"text": "想学", "schedule": {"weekdays": [0], "period": "date", "endDate": "12/31"}},
-        {"text": "想学", "requestId": "r" * 101},
+        _course_chat("x" * 2001),
+        _course_chat(volume="huge"),
+        _course_chat(schedule={"weekdays": [0, 0], "period": "2w", "endDate": ""}),
+        _course_chat(schedule={"weekdays": [7], "period": "2w", "endDate": ""}),
+        _course_chat(schedule={"weekdays": [0], "period": "3w", "endDate": ""}),
+        _course_chat(schedule={"weekdays": [0], "period": "date", "endDate": "12/31"}),
+        {**_course_chat(), "conversationId": str(uuid.uuid4())},
     ],
 )
-def test_start_course_shape(client: TestClient, body: dict[str, object]) -> None:
-    assert client.post("/api/v1/courses", json=body).status_code == 422
-
-
-@pytest.mark.parametrize(
-    ("round_number", "body"),
-    [
-        (3, {"answers": [], "submit": False}),
-        (0, {"answers": [], "submit": False}),
-        (1, {"answers": [{"questionId": "r1-1", "answer": "x" * 501}]}),
-        (1, {"answers": [{"questionId": "r1-1"}]}),
-        (1, {"answers": [{"questionId": "r1-1", "answer": "a"}] * 21}),
-    ],
-)
-def test_answers_shape(client: TestClient, round_number: int, body: dict[str, object]) -> None:
-    url = f"/api/v1/courses/{_ID}/build/questionnaire/rounds/{round_number}/answers"
-    assert client.put(url, json=body).status_code == 422
+def test_course_chat_start_shape(client: TestClient, body: dict[str, object]) -> None:
+    """A course starts as a course chat: courseBuild comes with the first
+    message of a new conversation, the message at most 2000 characters."""
+    assert client.post("/api/v1/chat", json=body).status_code == 422
 
 
 @pytest.mark.parametrize("tail", ["build", "schedule"])
@@ -82,6 +69,8 @@ def test_course_id_must_be_a_uuid(client: TestClient, tail: str) -> None:
     [
         ("post", f"/api/v1/courses/{_ID}/build/schedule"),
         ("get", f"/api/v1/courses/{_ID}/schedule-preview"),
+        ("post", "/api/v1/courses"),
+        ("put", f"/api/v1/courses/{_ID}/build/questionnaire/rounds/1/answers"),
     ],
 )
 def test_removed_endpoints_are_gone(method: str, url: str) -> None:

@@ -134,6 +134,20 @@ async def load_recent_history(
     return list(reversed(result.scalars().all()))
 
 
+async def first_user_message(
+    db: AsyncSession, *, conversation_id: uuid.UUID
+) -> str | None:
+    """The conversation's first user message (a course conversation's 原话).
+    Ownership is checked by the caller."""
+    result = await db.execute(
+        select(AiMessage.content_text)
+        .where(AiMessage.conversation_id == conversation_id, AiMessage.role == "user")
+        .order_by(AiMessage.created_at.asc())
+        .limit(1)
+    )
+    return result.scalar_one_or_none()
+
+
 async def rename_conversation(
     db: AsyncSession, conversation: AiConversation, *, title: str
 ) -> AiConversation:
@@ -161,15 +175,16 @@ _PERSIST_TURN_NEW_CONVERSATION = text(
     """
     WITH conv AS (
         INSERT INTO ai_conversations
-            (id, user_id, title, project_id, created_at, updated_at)
-        VALUES (:conversation_id, :user_id, :title, :project_id, now(), now())
+            (id, user_id, title, project_id, course_settings_json, created_at, updated_at)
+        VALUES (:conversation_id, :user_id, :title, :project_id,
+                CAST(:course_settings AS jsonb), now(), now())
     )
     INSERT INTO ai_messages
         (id, conversation_id, role, content_text, reasoning_text,
          raw_parts_json, tool_json, created_at)
     VALUES
         (:user_msg_id, :conversation_id, 'user', :user_content,
-         NULL, NULL, NULL, :user_sent_at),
+         NULL, NULL, CAST(:user_tool_json AS jsonb), :user_sent_at),
         (:assistant_msg_id, :conversation_id, 'assistant', :assistant_content,
          :assistant_reasoning_text, CAST(:raw_parts AS jsonb),
          CAST(:tool_json AS jsonb), :assistant_at)
@@ -184,7 +199,7 @@ _PERSIST_TURN_EXISTING_CONVERSATION = text(
              raw_parts_json, tool_json, created_at)
         VALUES
             (:user_msg_id, :conversation_id, 'user', :user_content,
-             NULL, NULL, NULL, :user_sent_at),
+             NULL, NULL, CAST(:user_tool_json AS jsonb), :user_sent_at),
             (:assistant_msg_id, :conversation_id, 'assistant', :assistant_content,
              :assistant_reasoning_text, CAST(:raw_parts AS jsonb),
              CAST(:tool_json AS jsonb), :assistant_at)
@@ -201,14 +216,19 @@ async def persist_turn(
     user_id: uuid.UUID,
     new_conversation_title: str | None,
     new_conversation_project_id: uuid.UUID | None = None,
+    new_conversation_course_settings: dict[str, Any] | None = None,
     user_content: str,
     user_sent_at: datetime,
     assistant_content: str,
     raw_parts: dict[str, Any] | None,
     assistant_reasoning_text: str | None = None,
     tool_ref: dict[str, Any] | None = None,
+    user_tool_ref: dict[str, Any] | None = None,
 ) -> None:
     """Write one finished turn (user + assistant) atomically, in one roundtrip.
+
+    tool_ref is the card attached to the assistant message; user_tool_ref the
+    one on the user message (a questionnaire answer).
 
     For a NEW conversation (new_conversation_title set) the conversation row
     itself lands in the same statement: a conversation only exists once it
@@ -235,6 +255,7 @@ async def persist_turn(
         "assistant_at": datetime.now(UTC),
         "raw_parts": json.dumps(raw_parts) if raw_parts is not None else None,
         "tool_json": json.dumps(tool_ref) if tool_ref is not None else None,
+        "user_tool_json": json.dumps(user_tool_ref) if user_tool_ref is not None else None,
     }
     if new_conversation_title is not None:
         statement = _PERSIST_TURN_NEW_CONVERSATION
@@ -242,6 +263,11 @@ async def persist_turn(
             "user_id": user_id,
             "title": new_conversation_title,
             "project_id": new_conversation_project_id,
+            "course_settings": (
+                json.dumps(new_conversation_course_settings)
+                if new_conversation_course_settings is not None
+                else None
+            ),
         }
     else:
         statement = _PERSIST_TURN_EXISTING_CONVERSATION

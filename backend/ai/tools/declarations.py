@@ -12,7 +12,9 @@ field rules live in the skill body, and the VERDICT is the Pydantic validation
 in the service handler (FC schema 是提示、skill 是教材、Pydantic 是法律).
 """
 
+from collections.abc import Sequence
 from functools import lru_cache
+from typing import Any
 
 from ai.skills import catalog
 from ai.tools.types import ToolSpec
@@ -22,6 +24,100 @@ LOAD_SKILL = "load_skill"
 RENDER_DESMOS_GRAPH = "render_desmos_graph"
 RENDER_DESMOS_3D_GRAPH = "render_desmos_3d_graph"
 READ_CURRENT_GRAPH = "read_current_graph"
+ASK_QUESTIONNAIRE = "ask_questionnaire"
+START_COURSE_GENERATION = "start_course_generation"
+READ_COURSE_OUTLINE = "read_course_outline"
+
+# Limits in the descriptions are hints; schemas/questionnaire.py enforces them.
+_QUESTIONNAIRE_DESCRIPTION = (
+    "向用户发一份问卷：1 到 6 道选择题，用户点选后一次提交。"
+    "用在：继续之前需要用户拿主意或补充背景，要问的事不止一件，而且能用选项概括。"
+    "不要用在：只有一件小事要问（直接在文字里问）；用户已经说清的事；需要用户长篇描述的事。"
+    "每道题给 2 到 6 个具体、互不重叠的选项；不要写「其他」，界面自带，用户可以自己写。"
+    "调用之前先用一两句话回应用户、说明为什么要问；问卷一发出，这一轮回答就结束，"
+    "之后不能再说话。每个回答最多发一份。"
+)
+
+
+def _questionnaire_question_schema(slots: Sequence[str] | None) -> dict[str, Any]:
+    properties: dict[str, Any] = {
+        "title": {"type": "string", "description": "题干：直接问用户的一句话，120 字以内"},
+        "options": {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": "2 到 6 个预设选项，每个 60 字以内；不要写「其他」「自己写」",
+        },
+        "multiple": {"type": "boolean", "description": "可以选多个时为 true，默认单选"},
+    }
+    if slots:
+        properties["slot"] = {
+            "type": "string",
+            "enum": list(slots),
+            "description": "这道题问的是要问清的哪一项；追问的题不属于任何一项，不填",
+        }
+    return {"type": "object", "properties": properties, "required": ["title", "options"]}
+
+
+def questionnaire_tool_spec(slots: Sequence[str] | None = None) -> ToolSpec:
+    """ask_questionnaire. With `slots` (课程生成模式) every question may say
+    which of them it asks about."""
+    return ToolSpec(
+        name=ASK_QUESTIONNAIRE,
+        description=_QUESTIONNAIRE_DESCRIPTION,
+        parameters={
+            "type": "object",
+            "properties": {
+                "questions": {
+                    "type": "array",
+                    "description": "问卷的题，1 到 6 道",
+                    "items": _questionnaire_question_schema(slots),
+                }
+            },
+            "required": ["questions"],
+        },
+    )
+
+
+def start_course_generation_spec(slots: Sequence[str]) -> ToolSpec:
+    """start_course_generation: hand the course over once every slot has
+    somewhere to land."""
+    return ToolSpec(
+        name=START_COURSE_GENERATION,
+        description=(
+            f"需求问清以后，把课程交给系统生成。{'、'.join(slots)}每一项都要有着落："
+            "要么用户自己说清了，写进 written；要么用户在问卷里答了问这一项的题，"
+            "系统会自己取，不要抄进 written。还差哪几项会被拒绝，返回里写明差什么。"
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "written": {
+                    "type": "array",
+                    "description": "用户自己说清的内容，每件事一个问答对",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "question": {
+                                "type": "string",
+                                "description": "简短的名目，比如「学习主题」",
+                            },
+                            "answer": {
+                                "type": "string",
+                                "description": "用户的意思，尽量用他自己的说法，不添加他没说的内容",
+                            },
+                            "slot": {
+                                "type": "string",
+                                "enum": list(slots),
+                                "description": "它对应的那一项；六项装不下的事不填",
+                            },
+                        },
+                        "required": ["question", "answer"],
+                    },
+                }
+            },
+            "required": ["written"],
+        },
+    )
 
 _REGISTRY: dict[str, ToolSpec] = {
     RENDER_DESMOS_GRAPH: ToolSpec(
@@ -80,6 +176,15 @@ _REGISTRY: dict[str, ToolSpec] = {
             "required": ["expressions"],
         },
     ),
+    READ_COURSE_OUTLINE: ToolSpec(
+        name=READ_COURSE_OUTLINE,
+        description=(
+            "读出这段对话生成的那门课的课表：课程名，每一章、每个单元、每节课的标题、目标和"
+            "知识点。用户问课程里有什么、怎么安排、第几课讲什么时，先调用本工具，再照着读出"
+            "的内容回答，不要凭印象说。只读不改，课表不能在对话里修改。无需任何参数。"
+        ),
+        parameters={"type": "object", "properties": {}},
+    ),
     READ_CURRENT_GRAPH: ToolSpec(
         name=READ_CURRENT_GRAPH,
         description=(
@@ -98,6 +203,8 @@ _REGISTRY: dict[str, ToolSpec] = {
 def tool_spec(name: str) -> ToolSpec:
     if name == LOAD_SKILL:
         return _load_skill_spec()
+    if name == ASK_QUESTIONNAIRE:
+        return questionnaire_tool_spec()
     spec = _REGISTRY.get(name)
     if spec is None:
         raise KeyError(f"unknown tool declaration '{name}'")

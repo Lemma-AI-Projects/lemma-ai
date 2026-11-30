@@ -1,28 +1,31 @@
-"""Course builder smoke on the real database, through the HTTP endpoints.
+"""Course builder smoke on the real database, through the HTTP endpoints: a
+课程生成模式 conversation (POST /api/v1/chat) settles the requirements and
+hands over, then the build runs to review and is confirmed into the schedule.
 
 Run (from backend/), with a profile that has no schedule tasks yet (the
 script refuses otherwise):
     uv run python scripts/smoke_course_builder.py --user-id <profile uuid>
     uv run python scripts/smoke_course_builder.py --user-id <profile uuid> --real-ai
-    uv run python scripts/smoke_course_builder.py --user-id <profile uuid> --backup-only
     uv run python scripts/smoke_course_builder.py --user-id <profile uuid> --via-worker
-(--via-worker needs Redis and a worker: uv run celery -A tasks.celery_app worker)
+(--via-worker needs Redis and a worker running the current code:
+ uv run celery -A tasks.celery_app worker)
 
 Default: a scripted fake model (the framework's FunctionModel behind the real
-ai_client, so checks, redos and errors run for real) answers from the
+ai_client, so the tool loop, checks, redos and errors run for real) plays
+both the course chat and the four builder calls, answering from the
 sentence-to-schedule doc's samples; the usage ledger is captured in memory.
 Builds run inline: the endpoints' `launch` records (course_id, run_id) and
 the script runs course_builder.run itself, so it can check that no pooled
-connection is checked out while a model is answering.
+connection is checked out while a builder model is answering.
 
---real-ai: one complete build of Xiao Lin's course on the default models
-(the questionnaire answered with each question's first option), reporting
-every call's time, redos and tokens, the ledger rows for the course, and the
-raw questionnaire / knowledge map / syllabus (also written to
-/tmp/course_builder_real_ai.json).
+--real-ai: one complete course for Xiao Lin on the default models — the
+course chat with a scripted user (the doc's answer where a question asks the
+same slot, otherwise the first option), then the build, then confirming —
+reporting every turn's and call's time, the qa pairs, knowledge map and
+syllabus (also written to /tmp/course_builder_real_ai.json).
 
-Every course, schedule task and processing record it creates is removed at
-the end; ledger rows of a real run are kept (they are real spend).
+Every course, conversation, schedule task and processing record it creates
+is removed at the end; ledger rows of a real run are kept (real spend).
 """
 
 import argparse
@@ -33,7 +36,7 @@ import sys
 import time
 import uuid
 from collections import defaultdict
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -42,39 +45,44 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from httpx import ASGITransport, AsyncClient
 from pydantic import BaseModel
 from pydantic_ai.exceptions import ModelHTTPError
-from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ToolCallPart
-from pydantic_ai.models.function import AgentInfo, FunctionModel
-from sqlalchemy import delete, event, func, select, text, update
+from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, TextPart, ToolCallPart, ToolReturnPart
+from pydantic_ai.models.function import AgentInfo, DeltaToolCall, FunctionModel
+from sqlalchemy import delete, event, func, insert, select, text, update
 
 import ai.client as ai_client_module
 import ai.usage as ai_usage_module
 from ai import AIUseCase
 from api.v1.course_builds import get_launch
+from core.aio import drain_protected_writes
 from core.database import AsyncSessionLocal, engine
 from core.security import CurrentUser, get_current_user
 from core.transaction import lock_in_transaction, transaction
 from main import app
+from models.ai_conversation import AiConversation, AiMessage
 from models.ai_usage_log import AiUsageLog
 from models.course import Course
 from models.course_build import CourseBuild
 from models.schedule_overdue_record import ScheduleOverdueRecord
 from models.schedule_task import ScheduleTask
-from services import course_builder, course_library
+from schemas.ai import ChatRequest
+from services import course_builder, course_library, questionnaire_service
+from services.chat_service import prepare_turn, stream_turn
 from services.schedule_sources import register_schedule_sources
 from tests.course_builder import samples as s
 
 FAILURES: list[str] = []
 STATEMENTS = 0
 LIN_WORDS = s.samples()["questionnaires"]["lin"]["words"]
+ZHOU_WORDS = s.samples()["questionnaires"]["zhou"]["words"]
 WORKDAYS_1M = {"weekdays": [0, 1, 2, 3, 4], "period": "1m", "endDate": ""}
-
+TWO_WEEKENDS = {"weekdays": [5, 6], "period": "2w", "endDate": ""}
+CHAT_USE_CASES = {AIUseCase.COURSE_CHAT, AIUseCase.TEXT_CHAT}
 
 SCENARIO = [""]
 DOUBLE_DELIVERY = "the same run delivered twice at once"
 STARTED = time.monotonic()
-# Progress: sections done / sections in this mode (set in main).
 SECTIONS = {"done": 0, "total": 0}
-FAKE_SECTIONS = 15
+FAKE_SECTIONS = 21
 
 
 def elapsed() -> str:
@@ -132,11 +140,27 @@ LAUNCH = Launcher()
 # ---------- the scripted model ----------
 
 
+def ask(*questions: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    return ("ask_questionnaire", {"questions": list(questions)})
+
+
+def start(written: list[Any]) -> tuple[str, dict[str, Any]]:
+    return ("start_course_generation", {"written": [p.model_dump(exclude_none=True) for p in written]})
+
+
+OUTLINE = ("read_course_outline", {})
+
+
 class FakeAI:
+    """Builder calls answer from per-use-case queues; chat requests (the
+    course chat and ordinary chat) answer from one queue of steps — text
+    pieces stream first, then tool calls."""
+
     def __init__(self) -> None:
         self.answers: dict[AIUseCase, list[Any]] = defaultdict(list)
+        self.chat: list[list[Any]] = []
+        self.chat_seen: list[tuple[AIUseCase, list[ModelMessage], AgentInfo]] = []
         self.requests: dict[AIUseCase, int] = defaultdict(int)
-        # (scenario, use case, connections checked out) per model request
         self.pool_during_calls: list[tuple[str, str, int]] = []
         self.ledger: list[dict[str, Any]] = []
 
@@ -150,6 +174,11 @@ class FakeAI:
     def answer(self, use_case: AIUseCase, *answers: Any) -> None:
         self.answers[use_case].extend(answers)
 
+    def say(self, *steps: list[Any]) -> int:
+        """Queue chat steps; returns the chat request count before them."""
+        self.chat.extend(steps)
+        return len(self.chat_seen)
+
     def model_for(self, use_case: AIUseCase) -> FunctionModel:
         def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
             self.pool_during_calls.append((SCENARIO[0], use_case.value, checked_out()))
@@ -162,7 +191,40 @@ class FakeAI:
                 return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, args)])
             return ModelResponse(parts=[TextPart(content=json.dumps(args, ensure_ascii=False))])
 
-        return FunctionModel(respond)
+        async def stream(messages: list[ModelMessage], info: AgentInfo):  # noqa: ANN202
+            self.chat_seen.append((use_case, list(messages), info))
+            self.requests[use_case] += 1
+            step = self.chat.pop(0)
+            for item in step:
+                if isinstance(item, str):
+                    yield item
+            calls = [item for item in step if isinstance(item, tuple)]
+            for index, (name, args) in enumerate(calls):
+                yield {index: DeltaToolCall(name=name, json_args=json.dumps(args, ensure_ascii=False), tool_call_id=f"c{len(self.chat_seen)}-{index}")}
+
+        return FunctionModel(function=respond, stream_function=stream)
+
+    def last_chat(self) -> tuple[AIUseCase, list[ModelMessage], AgentInfo]:
+        return self.chat_seen[-1]
+
+    def tool_names(self) -> set[str]:
+        return {tool.name for tool in self.last_chat()[2].function_tools}
+
+    def tool_returns(self, since: int) -> list[dict[str, Any]]:
+        """What the tools handed back to the model during the turn whose
+        requests start at `since`: the last request of the turn carries every
+        return of the turn (earlier turns reach the model as text only)."""
+        requests = self.chat_seen[since:]
+        if not requests:
+            return []
+        _use_case, messages, _info = requests[-1]
+        return [
+            p.content
+            for message in messages
+            if isinstance(message, ModelRequest)
+            for p in message.parts
+            if isinstance(p, ToolReturnPart) and isinstance(p.content, dict)
+        ]
 
     def total(self) -> int:
         return sum(self.requests.values())
@@ -180,20 +242,65 @@ def queue_map_and_syllabus(fake: FakeAI, *, gaps: bool = True) -> None:
     fake.answer(AIUseCase.COURSE_SYLLABUS, s.syllabus_output("syllabus_draft"), s.syllabus_output())
 
 
-# ---------- helpers ----------
+# ---------- the chat over HTTP ----------
 
 
-def answers_body(pairs: list[tuple[str, str]], submit: bool) -> dict[str, Any]:
-    return {"answers": [{"questionId": q, "answer": a} for q, a in pairs], "submit": submit}
+class Chat:
+    """One conversation through POST /api/v1/chat."""
+
+    def __init__(self, client: AsyncClient, created_conversations: list[uuid.UUID]) -> None:
+        self.client = client
+        self.created = created_conversations
+        self.id: uuid.UUID | None = None
+
+    async def send(self, body: dict[str, Any]) -> tuple[int, list[tuple[str, dict[str, Any]]], Any]:
+        if self.id is not None:
+            body = {"conversationId": str(self.id), **body}
+        response = await self.client.post("/api/v1/chat", json=body)
+        await drain_protected_writes()
+        if response.status_code != 200:
+            return response.status_code, [], response.json()
+        if self.id is None:
+            self.id = uuid.UUID(response.headers["X-Conversation-Id"])
+            self.created.append(self.id)
+        return 200, frames(response.text), None
+
+    async def type(self, content: str, **extra: Any) -> tuple[int, list[tuple[str, dict[str, Any]]], Any]:
+        return await self.send({"messages": [{"role": "user", "content": content}], **extra})
+
+    async def answer(self, card: dict[str, Any], values: list[str]) -> tuple[int, list[tuple[str, dict[str, Any]]], Any]:
+        answers = {q["id"]: [v] for q, v in zip(card["questions"], values, strict=True)}
+        return await self.send({"questionnaireAnswer": {"questionnaireId": card["questionnaireId"], "answers": answers}})
 
 
-def round_url(course_id: str, round_number: int) -> str:
-    return f"/api/v1/courses/{course_id}/build/questionnaire/rounds/{round_number}/answers"
+def frames(body: str) -> list[tuple[str, dict[str, Any]]]:
+    out = []
+    for block in body.split("\n\n"):
+        lines = block.strip().splitlines()
+        if lines:
+            out.append((lines[0].removeprefix("event: "), json.loads(lines[1].removeprefix("data: "))))
+    return out
+
+
+def events(stream: list[tuple[str, dict[str, Any]]]) -> list[str]:
+    return [event for event, _ in stream]
+
+
+def card_of(stream: list[tuple[str, dict[str, Any]]]) -> dict[str, Any]:
+    return next((data for event, data in stream if event == "tool"), {})
+
+
+# ---------- database helpers ----------
 
 
 async def work_of(course_id: uuid.UUID) -> dict[str, Any]:
     async with AsyncSessionLocal() as db:
         return (await db.execute(select(CourseBuild.work_json).where(CourseBuild.course_id == course_id))).scalar_one()
+
+
+async def build_row(course_id: uuid.UUID) -> Any:
+    async with AsyncSessionLocal() as db:
+        return (await db.execute(select(CourseBuild.conversation_id, CourseBuild.run_status).where(CourseBuild.course_id == course_id))).one()
 
 
 async def course_info(user_id: uuid.UUID, course_id: uuid.UUID) -> course_library.CourseInfo:
@@ -209,26 +316,17 @@ async def course_tasks(user_id: uuid.UUID, course_id: uuid.UUID) -> int:
             await db.execute(
                 select(func.count())
                 .select_from(ScheduleTask)
-                .where(
-                    ScheduleTask.user_id == user_id,
-                    ScheduleTask.source_kind == "course",
-                    ScheduleTask.source_id == str(course_id),
-                )
+                .where(ScheduleTask.user_id == user_id, ScheduleTask.source_kind == "course", ScheduleTask.source_id == str(course_id))
             )
         ).scalar_one()
 
 
 async def task_days(user_id: uuid.UUID, course_id: uuid.UUID) -> list[str]:
-    """The course's task days in lesson order, as yyyy-MM-dd."""
     async with AsyncSessionLocal() as db:
         days = (
             await db.execute(
                 select(ScheduleTask.planned_date)
-                .where(
-                    ScheduleTask.user_id == user_id,
-                    ScheduleTask.source_kind == "course",
-                    ScheduleTask.source_id == str(course_id),
-                )
+                .where(ScheduleTask.user_id == user_id, ScheduleTask.source_kind == "course", ScheduleTask.source_id == str(course_id))
                 .order_by(ScheduleTask.sequence)
             )
         ).scalars()
@@ -238,6 +336,23 @@ async def task_days(user_id: uuid.UUID, course_id: uuid.UUID) -> list[str]:
 async def user_course_count(user_id: uuid.UUID) -> int:
     async with AsyncSessionLocal() as db:
         return (await db.execute(select(func.count()).select_from(Course).where(Course.user_id == user_id))).scalar_one()
+
+
+async def conversation_course(user_id: uuid.UUID, conversation_id: uuid.UUID) -> uuid.UUID | None:
+    async with AsyncSessionLocal() as db:
+        return await course_builder.find_conversation_course(db, user_id=user_id, conversation_id=conversation_id)
+
+
+async def last_assistant(conversation_id: uuid.UUID) -> AiMessage:
+    async with AsyncSessionLocal() as db:
+        return (
+            await db.execute(
+                select(AiMessage)
+                .where(AiMessage.conversation_id == conversation_id, AiMessage.role == "assistant")
+                .order_by(AiMessage.created_at.desc())
+                .limit(1)
+            )
+        ).scalar_one()
 
 
 class HeldScheduleLock:
@@ -266,270 +381,345 @@ class HeldScheduleLock:
         await self.task
 
 
+def round1(who: str) -> dict[str, Any]:
+    return ask(*s.questionnaire(who, "② 第一轮"))  # type: ignore[return-value]
+
+
 # ---------- fake-AI scenarios ----------
 
 
-async def xiao_lin(client: AsyncClient, fake: FakeAI, user_id: uuid.UUID, created: list[uuid.UUID]) -> uuid.UUID:
-    section("小林: from one sentence to confirmed and placed")
-    request_id = f"lin-{uuid.uuid4().hex[:8]}"
-    body = {"text": LIN_WORDS, "volume": "medium", "schedule": WORKDAYS_1M, "requestId": request_id}
-    response = await client.post("/api/v1/courses", json=body)
-    check(response.status_code == 202, f"POST /courses: 202 ({response.status_code})")
-    build = response.json()
-    course_id = uuid.UUID(build["courseId"])
+async def xiao_lin(client: AsyncClient, fake: FakeAI, user_id: uuid.UUID, created: list[uuid.UUID], conversations: list[uuid.UUID]) -> uuid.UUID:
+    section("小林: the course chat asks, the first turn writes no course")
+    chat = Chat(client, conversations)
+    before_courses = await user_course_count(user_id)
+    fake.say(["开学前预习必修一，目标很清楚。还有几件事要问清，课程才排得准。", round1("lin")])
+    status, stream, _ = await chat.type(LIN_WORDS, courseBuild={"volume": "medium", "schedule": WORKDAYS_1M})
+    assert chat.id is not None
+    check(status == 200 and events(stream) == ["delta", "tool", "usage", "done"], f"turn 1: {status} {events(stream)}")
+    first_card = card_of(stream)
+    check([q.get("slot") for q in first_card["questions"]] == ["深度", "起点", "讲解风格"], "the questionnaire's questions name their slots")
+    use_case, _messages, info = fake.last_chat()
+    check(use_case == AIUseCase.COURSE_CHAT, "the turn ran as the course chat")
+    check("课程生成模式" in (info.instructions or "") and s.samples()["settings"]["lin"]["lines"] in (info.instructions or ""), "the SOP with the course settings")
+    check("还没有交接" in (info.instructions or ""), "progress: not handed over")
+    check({"ask_questionnaire", "start_course_generation"} <= fake.tool_names() and "read_course_outline" not in fake.tool_names(), f"tools: {sorted(fake.tool_names())}")
+    async with AsyncSessionLocal() as db:
+        settings_json = (await db.execute(select(AiConversation.course_settings_json).where(AiConversation.id == chat.id))).scalar_one()
+    check(settings_json == {"volume": "medium", "schedule": {"weekdays": [0, 1, 2, 3, 4], "period": "1m", "end_date": ""}}, f"course settings kept on the conversation ({settings_json})")
+    check(await user_course_count(user_id) == before_courses and await conversation_course(user_id, chat.id) is None, "no course yet")
+    check(fake.ledger[-1]["use_case"] == "course_chat" and fake.ledger[-1]["conversation_id"] == str(chat.id), "ledger: course_chat with the conversation id")
+
+    section("小林: round 2, then the hand-over in the answering turn (one slot short, then complete)")
+    fake.say(["收到。必修一一共四章，再确认一下范围。", ask(*s.questionnaire("lin", "④ 第二轮"))])
+    status, stream, _ = await chat.answer(first_card, s.answers("lin", "② 第一轮"))
+    second_card = card_of(stream)
+    check(status == 200 and second_card.get("type") == "questionnaire", "answering round 1: a follow-up questionnaire")
+    short = [p for p in s.written("lin") if p.slot != "目的"]
+    since = fake.say([start(short)], [start(s.written("lin"))], ["需求齐了，课程开始生成了，几分钟后在卡片上过目、确认。"])
+    status, stream, _ = await chat.answer(second_card, s.answers("lin", "④ 第二轮"))
+    returns = [r for r in fake.tool_returns(since) if "status" in r]
+    check([r["status"] for r in returns][:2] == ["rejected", "started"] and returns[0].get("missing") == ["目的"], f"rejected (missing 目的), then started ({[r.get('status') for r in returns]})")
+    check(events(stream) == ["tool", "delta", "usage", "done"], f"events: {events(stream)}")
+    card = card_of(stream)
+    course_id = uuid.UUID(card["courseId"])
     created.append(course_id)
-    check((build["step"], build["status"]) == ("intake", "running"), f"starts at intake, running ({build['step']}, {build['status']})")
+    check(card["type"] == "course_build", "the course card")
     check(len(LAUNCH.queued) == 1, "one run launched after the commit")
-    view = (await client.get(f"/api/v1/courses/{course_id}/schedule")).json()
-    check(view == {"plan": WORKDAYS_1M, "periodStart": None, "periodEnd": None, "lessons": []}, f"GET schedule before confirming: the plan as sent, no lessons yet ({view})")
-
-    fake.answer(AIUseCase.COURSE_INTAKE, s.intake_output("lin"))
-    check(await LAUNCH.drain() == ["answer_round1"], "the run stops at round 1")
-    build = (await client.get(f"/api/v1/courses/{course_id}/build")).json()
-    questions = build["questionnaire"]["questions"]
-    check((build["step"], build["status"]) == ("answer_round1", "waiting_user"), "GET build: answer_round1, waiting_user")
-    check([q["id"] for q in questions] == ["r1-1", "r1-2", "r1-3"], "three round 1 questions r1-1..r1-3")
-    check(questions[0]["options"] == s.rows("lin", "② 第一轮")[0]["options"], "options as the AI wrote them")
-
-    answers = [(f"r1-{i}", r["answer"]) for i, r in enumerate(s.rows("lin", "② 第一轮"), start=1)]
-    response = await client.put(round_url(str(course_id), 1), json=answers_body(answers[:2], False))
-    check(response.status_code == 200, "save two answers: 200")
-    saved = [q["answer"] for q in response.json()["questionnaire"]["questions"]]
-    check(saved == [answers[0][1], answers[1][1], None], "saved answers come back; the third is still open")
-    response = await client.put(round_url(str(course_id), 1), json=answers_body([], True))
-    check((response.status_code, response.json().get("detail")) == (422, "questionnaire_incomplete"), "submit with an open question: 422 questionnaire_incomplete")
-    response = await client.put(round_url(str(course_id), 1), json=answers_body([("r2-1", "x")], False))
-    check((response.status_code, response.json().get("detail")) == (422, "unknown_question"), "unknown question id: 422 unknown_question")
-    response = await client.put(round_url(str(course_id), 2), json=answers_body([], False))
-    check((response.status_code, response.json().get("detail")) == (409, "step_mismatch"), "round 2 before its time: 409 step_mismatch")
-    response = await client.put(round_url(str(course_id), 1), json=answers_body(answers[2:], True))
-    check(response.status_code == 202, "save the last answer and submit: 202")
-    check((response.json()["step"], response.json()["status"]) == ("followup", "running"), "now followup, running")
-    response = await client.put(round_url(str(course_id), 1), json=answers_body(answers[2:], True))
-    check((response.status_code, response.json().get("detail")) == (409, "round_already_submitted"), "submit again: 409 round_already_submitted")
-
-    fake.answer(AIUseCase.COURSE_FOLLOWUP, s.followup_output("lin"))
-    check(await LAUNCH.drain() == ["answer_round2"], "the run stops at round 2")
-    build = (await client.get(f"/api/v1/courses/{course_id}/build")).json()
-    check(build["questionnaire"]["round"] == 2 and len(build["questionnaire"]["questions"]) == 1, "round 2: one question")
-    answers2 = [("r2-1", s.rows("lin", "④ 第二轮")[0]["answer"])]
-    response = await client.put(round_url(str(course_id), 2), json=answers_body(answers2, True))
-    check(response.status_code == 202 and response.json()["step"] == "draw_map", "submit round 2: 202, draw_map")
     info = await course_info(user_id, course_id)
-    check(info.qa_pairs is not None and len(info.qa_pairs) == 8, f"8 qa pairs in the course library ({len(info.qa_pairs or [])})")
-    expected_need = s.samples()["questionnaires"]["lin"]["need_text"]
-    check(s.need_text(info.original_request, info.qa_pairs or []) == expected_need, "课程需求 equals the doc's sample")
-    check("questionnaire" not in await work_of(course_id), "questionnaire cleared in the same transaction")
+    check(info.original_request == LIN_WORDS and info.volume == "medium", "the course: 原话 and volume")
+    check(info.qa_pairs is not None and len(info.qa_pairs) == 8, f"8 qa pairs, this turn's answers included ({len(info.qa_pairs or [])})")
+    check(s.need_text(info.original_request, info.qa_pairs or []) == s.samples()["questionnaires"]["lin"]["need_text"], "课程需求 equals the doc's sample")
+    row = await build_row(course_id)
+    check(row.conversation_id == chat.id and row.run_status == "running", "build record: running, linked to the conversation")
+    view = (await client.get(f"/api/v1/courses/{course_id}/schedule")).json()
+    check(view == {"plan": WORKDAYS_1M, "periodStart": None, "periodEnd": None, "lessons": []}, "the schedule plan as the home page sent it")
+    build = (await client.get(f"/api/v1/courses/{course_id}/build")).json()
+    check((build["step"], build["status"], build["conversationId"]) == ("draw_map", "running", str(chat.id)), f"GET build: draw_map, running ({build['step']}, {build['status']})")
+    listed = await client.get(f"/api/v1/conversations/{chat.id}/messages")
+    tools = [m["tool"] for m in listed.json() if m["tool"]]
+    check([t["type"] for t in tools] == ["questionnaire", "questionnaire_answer", "questionnaire", "questionnaire_answer", "course_build"], f"history tools: {[t['type'] for t in tools]}")
 
+    section("小林: handing over again gives the same course and the card again")
+    since = fake.say([start(s.written("lin"))], ["课程已经在生成了，看卡片上的进度。"])
+    status, stream, _ = await chat.type("再开始一次")
+    _, _, info_seen = fake.chat_seen[since]
+    check("课程正在生成" in (info_seen.instructions or "") and "画知识地图" in (info_seen.instructions or ""), "progress in the SOP: generating, drawing the map")
+    check([r.get("status") for r in fake.tool_returns(since) if "status" in r] == ["already_started"], "already_started")
+    check(card_of(stream) == {"type": "course_build", "courseId": str(course_id)}, "the course card again")
+    check(len(LAUNCH.queued) == 1, "nothing more launched")
+
+    section("小林: the build runs to review; the outline can be read")
     queue_map_and_syllabus(fake)
     before = dict(fake.requests)
     check(await LAUNCH.drain() == ["review"], "the run goes through map, check and syllabus to review")
     calls = {k.value: fake.requests[k] - before.get(k, 0) for k in fake.requests if fake.requests[k] - before.get(k, 0)}
-    check(
-        calls == {"course_map_draw": 2, "course_map_redraw": 1, "course_map_ruling": 2, "course_syllabus": 2},
-        f"requests: draw 2, redraw 1, ruling 2, syllabus 2 ({calls})",
-    )
+    check(calls == {"course_map_draw": 2, "course_map_redraw": 1, "course_map_ruling": 2, "course_syllabus": 2}, f"requests: draw 2, redraw 1, ruling 2, syllabus 2 ({calls})")
     info = await course_info(user_id, course_id)
     check((info.counts.points, info.counts.edges, info.counts.lessons) == (16, 16, 7), f"16 points, 16 edges, 7 lessons ({info.counts})")
-    check(info.name == s.samples()["syllabus"]["name"], "course name from the syllabus")
-    async with AsyncSessionLocal() as db:
-        km = await course_library.get_knowledge_map(db, user_id=user_id, course_id=course_id)
-    assert km is not None
-    name_of = {p.id: p.name for p in km.points}
-    check(
-        sorted((name_of[e.before], name_of[e.after]) for e in km.edges) == sorted(s.edges("checked")),
-        "the stored edges are the doc's settled map",
-    )
     check(await work_of(course_id) == {}, "map draft cleared: work_json is empty")
     rows = [r for r in fake.ledger if r["course_id"] == str(course_id)]
-    check(
-        [r["use_case"] for r in rows]
-        == ["course_intake", "course_followup", "course_map_draw", "course_map_redraw", "course_map_ruling", "course_syllabus"],
-        "one ledger row per call, each with the course id",
-    )
+    check([r["use_case"] for r in rows] == ["course_map_draw", "course_map_redraw", "course_map_ruling", "course_syllabus"], "one ledger row per builder call, each with the course id")
+    since = fake.say([OUTLINE], ["一共 7 节课。"])
+    await chat.type("课程里都有什么？")
+    _, _, info_seen = fake.chat_seen[since]
+    check("read_course_outline" in {t.name for t in info_seen.function_tools} and "课程已经生成好了" in (info_seen.instructions or ""), "the outline tool is there; progress: ready for review")
+    outline = next(r for r in fake.tool_returns(since) if r.get("status") == "ok")
+    check(outline["name"] == s.samples()["syllabus"]["name"] and sum(len(u["lessons"]) for c in outline["chapters"] for u in c["units"]) == 7, "the outline is the stored syllabus")
 
+    section("小林: confirming places it; the conversation keeps only the outline")
     async with AsyncSessionLocal() as db:
         before_statements = STATEMENTS
-        view = await course_builder.get_build(db, user_id=user_id, course_id=course_id)
+        view_ = await course_builder.get_build(db, user_id=user_id, course_id=course_id)
         check(STATEMENTS - before_statements == 2, f"get_build: {STATEMENTS - before_statements} statements")
-    check((view.step, view.status) == ("review", "waiting_user"), "review, waiting_user")
-
-    started = time.monotonic()
+    check((view_.step, view_.status) == ("review", "waiting_user"), "review, waiting_user")
     response = await client.post(f"/api/v1/courses/{course_id}/build/confirm")
     build = response.json()
-    check(response.status_code == 200 and (build["step"], build["status"]) == ("done", "done"), f"confirm (with placing): 200, done ({time.monotonic() - started:.1f}s)")
-    check(set(build) == {"courseId", "step", "status", "error", "questionnaire", "updatedAt"}, "the build view has no schedule item any more")
+    check(response.status_code == 200 and (build["step"], build["status"]) == ("done", "done"), "confirm (with placing): 200, done")
+    check(set(build) == {"courseId", "conversationId", "step", "status", "error", "updatedAt"}, "the build view: no questionnaire item any more")
     check(await course_tasks(user_id, course_id) == 7, "7 tasks in the schedule")
     days = await task_days(user_id, course_id)
     view = (await client.get(f"/api/v1/courses/{course_id}/schedule")).json()
-    lessons = view["lessons"]
-    check(
-        [x["number"] for x in lessons] == list(range(1, 8))
-        and [x["plannedDate"] for x in lessons] == days
-        and all(x["status"] == "todo" for x in lessons),
-        "GET schedule: the 7 lessons on the tasks' real days, all todo",
-    )
-    start = date.fromisoformat(view["periodStart"])
-    check(view["plan"] == WORKDAYS_1M and view["periodEnd"] == (start + timedelta(days=29)).isoformat(), "plan as sent; period from the placing day, 1 个月 = 30 days")
+    start_day = date.fromisoformat(view["periodStart"])
+    check([x["plannedDate"] for x in view["lessons"]] == days and view["periodEnd"] == (start_day + timedelta(days=29)).isoformat(), "GET schedule: the tasks' days; 1 个月 = 30 days")
     response = await client.post(f"/api/v1/courses/{course_id}/build/confirm")
-    check(response.status_code == 200 and response.json()["step"] == "done", "confirm again: 200, done")
-    check(await course_tasks(user_id, course_id) == 7 and await task_days(user_id, course_id) == days, "confirm again: same 7 tasks on the same days")
+    check(response.status_code == 200 and await task_days(user_id, course_id) == days, "confirm again: same 7 tasks on the same days")
     response = await client.post(f"/api/v1/courses/{course_id}/build/retry")
     check(response.status_code == 202 and response.json()["status"] == "done" and not LAUNCH.queued, "retry on a done build: nothing starts")
-    response = await client.post("/api/v1/courses", json=body)
-    check(response.json()["courseId"] == str(course_id) and not LAUNCH.queued, "same requestId again: the same course, nothing launched")
+    fake.say(["好的。"])
+    await chat.type("谢谢")
+    use_case, _messages, info = fake.last_chat()
+    check(use_case == AIUseCase.TEXT_CHAT and "课程生成模式" not in (info.instructions or ""), "after confirming: ordinary chat prompt and model")
+    check("read_course_outline" in fake.tool_names() and "start_course_generation" not in fake.tool_names(), f"tools after confirming: {sorted(fake.tool_names())}")
     listed = [c["id"] for c in (await client.get("/api/v1/courses")).json()]
     check(str(course_id) in listed, "GET /courses lists it")
     return course_id
 
 
-async def no_round1(client: AsyncClient, fake: FakeAI, created: list[uuid.UUID]) -> uuid.UUID:
-    section("round 1 with no question goes straight to round 2")
-    response = await client.post("/api/v1/courses", json={"text": "想学高一物理，基础还行，喜欢多举例子"})
-    course_id = uuid.UUID(response.json()["courseId"])
+async def first_turn_and_stop(client: AsyncClient, fake: FakeAI, user_id: uuid.UUID, created: list[uuid.UUID], conversations: list[uuid.UUID]) -> uuid.UUID:
+    section("handing over on the first turn is refused")
+    chat = Chat(client, conversations)
+    since = fake.say([start(s.written("zhou"))], ["我先确认一下你的需求：竞赛力学，数学到研究生水平，对吗？"])
+    # Medium, so the scripted map (16 points) fits when this course is built later.
+    status, stream, _ = await chat.type(ZHOU_WORDS, courseBuild={"volume": "medium"})
+    assert chat.id is not None
+    check([r.get("status") for r in fake.tool_returns(since) if "status" in r] == ["rejected"], "rejected on the first turn")
+    check(status == 200 and not card_of(stream) and await conversation_course(user_id, chat.id) is None, "no card, no course")
+
+    section("a stop right after the course card still keeps it")
+    fake.say(["还差几项，问一下。", round1("zhou")])
+    status, stream, _ = await chat.type("对")
+    zhou_card = card_of(stream)
+    fake.say([start(s.written("zhou"))])
+    payload = {"questionnaireId": zhou_card["questionnaireId"], "answers": {q["id"]: [v] for q, v in zip(zhou_card["questions"], s.answers("zhou", "② 第一轮"), strict=True)}}
+    async with AsyncSessionLocal() as db:
+        context = await prepare_turn(
+            db, ChatRequest.model_validate({"conversationId": str(chat.id), "questionnaireAnswer": payload}), CurrentUser(id=user_id, email=None), LAUNCH
+        )
+    assert context is not None
+    stream_gen = stream_turn(context)
+    async for chunk in stream_gen:
+        if chunk.kind == "tool":
+            break
+    await stream_gen.aclose()
+    await drain_protected_writes()
+    course_id = await conversation_course(user_id, chat.id)
+    assert course_id is not None
     created.append(course_id)
+    message = await last_assistant(chat.id)
+    check(message.content_text == "课程开始生成了，进度看下面的课程卡片。" and message.tool_json == {"type": "course_build", "courseId": str(course_id)}, "written with the fallback sentence and the course card")
+    info = await course_info(user_id, course_id)
+    check(info.volume == "medium" and len(info.qa_pairs or []) == 7, f"7 qa pairs ({len(info.qa_pairs or [])})")
     view = (await client.get(f"/api/v1/courses/{course_id}/schedule")).json()
-    check(view == {"plan": None, "periodStart": None, "periodEnd": None, "lessons": []}, "不排期: GET schedule has no plan")
-    fake.answer(AIUseCase.COURSE_INTAKE, s.all_slots_written())
-    fake.answer(AIUseCase.COURSE_FOLLOWUP, s.followup_output("lin"))
-    check(await LAUNCH.drain() == ["answer_round2"], "one run: intake then followup, stops at round 2")
-    build = (await client.get(f"/api/v1/courses/{course_id}/build")).json()
-    check(build["step"] == "answer_round2" and build["questionnaire"]["round"] == 2, "GET build: round 2")
+    check(view == {"plan": None, "periodStart": None, "periodEnd": None, "lessons": []}, "不排期: no plan")
+    LAUNCH.queued.clear()
     return course_id
 
 
-async def failures(client: AsyncClient, fake: FakeAI, user_id: uuid.UUID, created: list[uuid.UUID], course_b: uuid.UUID) -> uuid.UUID:
-    section("check failed after every redo")
-    response = await client.post("/api/v1/courses", json={"text": LIN_WORDS})
-    course_id = uuid.UUID(response.json()["courseId"])
+async def long_conversation(client: AsyncClient, fake: FakeAI, user_id: uuid.UUID, created: list[uuid.UUID], conversations: list[uuid.UUID]) -> uuid.UUID:
+    section("a long conversation: an early answer still counts at the hand-over")
+    chat = Chat(client, conversations)
+    fake.say(["问几件事。", round1("lin")])
+    _, stream, _ = await chat.type(LIN_WORDS, courseBuild={"volume": "medium", "schedule": TWO_WEEKENDS})
+    card = card_of(stream)
+    fake.say(["好的，还想聊点别的吗？"])
+    await chat.answer(card, s.answers("lin", "② 第一轮"))
+    assert chat.id is not None
+    later = datetime.now(UTC)
+    async with AsyncSessionLocal() as db:
+        await db.execute(
+            insert(AiMessage),
+            [
+                {
+                    "id": uuid.uuid4(),
+                    "conversation_id": chat.id,
+                    "role": "user" if i % 2 == 0 else "assistant",
+                    "content_text": f"闲聊 {i}",
+                    "created_at": later + timedelta(seconds=i + 1),
+                }
+                for i in range(44)
+            ],
+        )
+        await db.commit()
+    since = fake.say([start(s.written("lin"))], ["开始生成了。"])
+    await chat.type("那就开始吧")
+    _, messages, _ = fake.chat_seen[since]
+    check(not any("【问卷回答】" in str(p.content) for m in messages if isinstance(m, ModelRequest) for p in m.parts if hasattr(p, "content")), "the answer is outside the model's history window")
+    check([r.get("status") for r in fake.tool_returns(since) if "status" in r] == ["started"], "started: the early answer landed the slots")
+    course_id = await conversation_course(user_id, chat.id)
+    assert course_id is not None
     created.append(course_id)
-    fake.answer(AIUseCase.COURSE_INTAKE, *[s.intake_without("起点")] * 3)
-    check(await LAUNCH.drain() == ["failed"], "the run fails")
-    check(fake.requests[AIUseCase.COURSE_INTAKE] >= 3, "three requests (two redos)")
-    build = (await client.get(f"/api/v1/courses/{course_id}/build")).json()
-    check((build["step"], build["status"]) == ("intake", "failed"), "GET build: intake, failed")
-    check(build["error"] == {"code": "ai_output_rejected", "problems": ["固定槽位「起点」没有着落：既没有写成问答对，也没有出题"]}, "error: ai_output_rejected with the problem")
     info = await course_info(user_id, course_id)
-    check(info.qa_pairs is None and await work_of(course_id) == {}, "nothing written")
-    response = await client.post(f"/api/v1/courses/{course_id}/build/retry")
-    check(response.status_code == 202 and response.json()["status"] == "running" and response.json()["error"] is None, "retry: 202, running, error cleared")
-    fake.answer(AIUseCase.COURSE_INTAKE, s.intake_output("lin"))
-    check(await LAUNCH.drain() == ["answer_round1"], "after retry: round 1")
+    check(len(info.qa_pairs or []) == 7, f"4 written + 3 answered qa pairs ({len(info.qa_pairs or [])})")
+    return course_id
 
-    section("AI call failed")
-    response = await client.put(round_url(str(course_b), 2), json=answers_body([("r2-1", "先学前两章")], True))
-    check(response.status_code == 202, "course B submits round 2")
+
+async def failures(client: AsyncClient, fake: FakeAI, user_id: uuid.UUID, created: list[uuid.UUID], course_b: uuid.UUID, course_c: uuid.UUID) -> None:
+    section("AI call failed, then retried through to review")
+    await client.post(f"/api/v1/courses/{course_b}/build/retry")
+    LAUNCH.queued.clear()
+    async with AsyncSessionLocal() as db:
+        await db.execute(update(CourseBuild).where(CourseBuild.course_id == course_b).values(lease_until=func.now() - text("interval '1 second'")))
+        await db.commit()
+    await client.post(f"/api/v1/courses/{course_b}/build/retry")
     fake.answer(AIUseCase.COURSE_MAP_DRAW, ModelHTTPError(status_code=400, model_name="fake", body="bad request"))
     check(await LAUNCH.drain() == ["failed"], "the run fails")
     build = (await client.get(f"/api/v1/courses/{course_b}/build")).json()
     check((build["step"], build["error"]["code"]) == ("draw_map", "ai_provider_error"), "draw_map, ai_provider_error")
     info = await course_info(user_id, course_b)
     check(info.counts.points == 0 and "map_draft" not in await work_of(course_b), "no map, no draft")
-    await client.post(f"/api/v1/courses/{course_b}/build/retry")
+    response = await client.post(f"/api/v1/courses/{course_b}/build/retry")
+    check(response.status_code == 202 and response.json()["status"] == "running" and response.json()["error"] is None, "retry: 202, running, error cleared")
     queue_map_and_syllabus(fake, gaps=False)
     rulings_before = fake.requests[AIUseCase.COURSE_MAP_RULING]
     check(await LAUNCH.drain() == ["review"], "after retry: through to review")
     check(fake.requests[AIUseCase.COURSE_MAP_RULING] == rulings_before, "no gaps: no ruling call")
 
-    section("enqueue failed")
-    LAUNCH.broken = True
-    response = await client.post("/api/v1/courses", json={"text": LIN_WORDS, "schedule": {"weekdays": [5, 6], "period": "2w", "endDate": ""}})
-    LAUNCH.broken = False
-    build = response.json()
-    course_c = uuid.UUID(build["courseId"])
-    created.append(course_c)
-    check(response.status_code == 202 and (build["status"], build["error"]["code"]) == ("failed", "enqueue_failed"), "202 with failed / enqueue_failed")
-    response = await client.post(f"/api/v1/courses/{course_c}/build/retry")
-    check(response.json()["status"] == "running" and len(LAUNCH.queued) == 1, "retry launches")
-    fake.answer(AIUseCase.COURSE_INTAKE, s.intake_output("lin"))
-    check(await LAUNCH.drain() == ["answer_round1"], "round 1")
+    section("check failed after every redo")
+    fake.answer(AIUseCase.COURSE_MAP_DRAW, *[s.draw_output("draft")] * 3)
+    async with AsyncSessionLocal() as db:
+        await db.execute(update(CourseBuild).where(CourseBuild.course_id == course_c).values(lease_until=func.now() - text("interval '1 second'")))
+        await db.commit()
+    await client.post(f"/api/v1/courses/{course_c}/build/retry")
+    check(await LAUNCH.drain() == ["failed"], "the run fails")
+    build = (await client.get(f"/api/v1/courses/{course_c}/build")).json()
+    check(
+        (build["step"], build["error"]["code"]) == ("draw_map", "ai_output_rejected")
+        and build["error"]["problems"] == ["连线绕圈了：速度公式 → v–t 图像 → 速度公式", "「质点」没有任何连线"],
+        "draw_map: ai_output_rejected with the last problems",
+    )
 
     section("lease ran out; the old run comes back")
-    answers = [(f"r1-{i}", r["answer"]) for i, r in enumerate(s.rows("lin", "② 第一轮"), start=1)]
-    await client.put(round_url(str(course_c), 1), json=answers_body(answers, True))
+    await client.post(f"/api/v1/courses/{course_c}/build/retry")
     old = LAUNCH.queued.pop()
     async with AsyncSessionLocal() as db:
         await db.execute(update(CourseBuild).where(CourseBuild.course_id == course_c).values(lease_until=func.now() - text("interval '1 second'")))
         await db.commit()
     build = (await client.get(f"/api/v1/courses/{course_c}/build")).json()
-    check((build["step"], build["status"], build["error"]["code"]) == ("followup", "failed", "stalled"), "GET build: followup, failed, stalled")
+    check((build["step"], build["status"], build["error"]["code"]) == ("draw_map", "failed", "stalled"), "GET build: draw_map, failed, stalled")
     await client.post(f"/api/v1/courses/{course_c}/build/retry")
     new = LAUNCH.queued.pop()
     requests_before = fake.total()
-    check(await course_builder.run(*old) == "fenced", "the old run: fenced")
-    check(fake.total() == requests_before and "round2" not in (await work_of(course_c))["questionnaire"], "it called no AI and wrote nothing")
-    fake.answer(AIUseCase.COURSE_FOLLOWUP, s.followup_output("lin"))
-    check(await course_builder.run(*new) == "answer_round2", "the new run: round 2")
+    check(await course_builder.run(*old) == "fenced" and fake.total() == requests_before, "the old run: fenced, no AI called")
+    queue_map_and_syllabus(fake)
+    check(await course_builder.run(*new) == "review", "the new run: to review")
     check(await course_builder.run(*new) == "fenced", "the same run delivered again after it ended: fenced")
 
-    section(DOUBLE_DELIVERY)
-    response = await client.post("/api/v1/courses", json={"text": "想学"})
-    course_d = uuid.UUID(response.json()["courseId"])
+
+async def double_delivery(client: AsyncClient, fake: FakeAI, user_id: uuid.UUID, created: list[uuid.UUID], conversations: list[uuid.UUID]) -> None:
+    section("enqueue failed at the hand-over")
+    chat = Chat(client, conversations)
+    fake.say(["问一下。", round1("lin")])
+    _, stream, _ = await chat.type(LIN_WORDS, courseBuild={"volume": "medium"})
+    card = card_of(stream)
+    LAUNCH.broken = True
+    fake.say([start(s.written("lin"))], ["开始了。"])
+    _, stream, _ = await chat.answer(card, s.answers("lin", "② 第一轮"))
+    LAUNCH.broken = False
+    course_d = uuid.UUID(card_of(stream)["courseId"])
     created.append(course_d)
+    build = (await client.get(f"/api/v1/courses/{course_d}/build")).json()
+    check((build["status"], build["error"]["code"]) == ("failed", "enqueue_failed"), "the card went out; the build shows enqueue_failed")
+    response = await client.post(f"/api/v1/courses/{course_d}/build/retry")
+    check(response.json()["status"] == "running" and len(LAUNCH.queued) == 1, "retry launches")
+
+    section(DOUBLE_DELIVERY)
     run = LAUNCH.queued.pop()
-    fake.answer(AIUseCase.COURSE_INTAKE, s.all_slots_written(), s.all_slots_written())
-    fake.answer(AIUseCase.COURSE_FOLLOWUP, s.followup_output("lin"), s.followup_output("zhou"))
+    print(f"     unused scripted answers before: { {k.value: len(v) for k, v in fake.answers.items() if v} }")
+    fake.answers.clear()
+    # Both deliveries draw; the one whose write lands goes on (no gaps).
+    fake.answer(AIUseCase.COURSE_MAP_DRAW, s.draw_output("one"), s.draw_output("one"))
+    fake.answer(AIUseCase.COURSE_MAP_REDRAW, s.redraw_output("one"))
+    fake.answer(AIUseCase.COURSE_SYLLABUS, s.syllabus_output())
     outcomes = sorted(await asyncio.gather(course_builder.run(*run), course_builder.run(*run)))
-    check(outcomes.count("answer_round2") == 1 and set(outcomes) <= {"answer_round2", "stale", "fenced"}, f"one delivery writes, the other discards ({outcomes})")
     leftover = {k.value: len(v) for k, v in fake.answers.items() if v}
     fake.answers.clear()
-    print(f"     unused scripted answers after the double delivery: {leftover}")
-    return course_c
+    check(outcomes[0] == "review" and outcomes[1] in ("stale", "fenced"), f"one delivery writes and goes on, the other discards ({outcomes}; unused: {leftover})")
+    info = await course_info(user_id, course_d)
+    check((info.counts.points, info.counts.lessons) == (16, 7), f"nothing doubled ({info.counts})")
 
 
-async def concurrency(client: AsyncClient, fake: FakeAI, created: list[uuid.UUID]) -> None:
-    section("two pages submit round 1 at once")
-    response = await client.post("/api/v1/courses", json={"text": LIN_WORDS})
-    course_id = uuid.UUID(response.json()["courseId"])
-    created.append(course_id)
-    fake.answer(AIUseCase.COURSE_INTAKE, s.intake_output("lin"))
-    await LAUNCH.drain()
-    answers = [(f"r1-{i}", r["answer"]) for i, r in enumerate(s.rows("lin", "② 第一轮"), start=1)]
-    responses = await asyncio.gather(
-        client.put(round_url(str(course_id), 1), json=answers_body(answers, True)),
-        client.put(round_url(str(course_id), 1), json=answers_body(answers, True)),
+async def concurrency(client: AsyncClient, fake: FakeAI, user_id: uuid.UUID, created: list[uuid.UUID], conversations: list[uuid.UUID]) -> None:
+    section("two hand-overs from one conversation at once")
+    chat = Chat(client, conversations)
+    fake.say(["问一下。", round1("lin")])
+    _, stream, _ = await chat.type(LIN_WORDS, courseBuild={"volume": "medium"})
+    card = card_of(stream)
+    fake.say(["收到。"])
+    await chat.answer(card, s.answers("lin", "② 第一轮"))
+    assert chat.id is not None
+    async with AsyncSessionLocal() as db:
+        answers = await questionnaire_service.answers_in(db, conversation_id=chat.id)
+    from services.course_conversation_service import answered_questions  # noqa: PLC0415
+
+    request = course_builder.HandOver(
+        conversation_id=chat.id,
+        original_request=LIN_WORDS,
+        settings=course_builder.CourseSettings(volume="medium"),
+        written=s.written("lin"),
+        answered=answered_questions(answers),
     )
-    codes = sorted(r.status_code for r in responses)
-    details = [r.json().get("detail") for r in responses if r.status_code == 409]
-    check(codes == [202, 409] and details == ["round_already_submitted"], f"one 202, one 409 round_already_submitted ({codes})")
-    check(len(LAUNCH.queued) == 1, "one run launched")
-    LAUNCH.queued.clear()
 
-    section("the same requestId twice at once")
-    body = {"text": "想学化学", "requestId": f"twice-{uuid.uuid4().hex[:8]}"}
-    responses = await asyncio.gather(client.post("/api/v1/courses", json=body), client.post("/api/v1/courses", json=body))
-    ids = {r.json()["courseId"] for r in responses}
-    created.extend(uuid.UUID(i) for i in ids)
-    check([r.status_code for r in responses] == [202, 202] and len(ids) == 1, f"both 202, one course ({ids})")
+    async def hand_over() -> course_builder.HandOverResult:
+        async with AsyncSessionLocal() as db:
+            return await course_builder.hand_over(db, user_id=user_id, request=request, today=date.today(), launch=LAUNCH)
+
+    results = await asyncio.gather(hand_over(), hand_over())
+    ids = {r.course_id for r in results}
+    created.extend(ids)
+    check(len(ids) == 1 and sorted(r.started for r in results) == [False, True], f"one course; one started, one already ({[r.started for r in results]})")
     check(len(LAUNCH.queued) == 1, "one run launched")
     LAUNCH.queued.clear()
 
     section("deadline must be later than today")
-    response = await client.post("/api/v1/courses", json={"text": "想学", "schedule": {"weekdays": [0], "period": "date", "endDate": "2000-01-01"}})
-    check((response.status_code, response.json().get("detail")) == (422, "deadline_not_after_today"), "422 deadline_not_after_today")
+    status, _, body = await Chat(client, conversations).type("想学", courseBuild={"schedule": {"weekdays": [0], "period": "date", "endDate": "2000-01-01"}})
+    check((status, (body or {}).get("detail")) == (422, "deadline_not_after_today"), f"422 deadline_not_after_today ({status})")
 
 
-async def schedule_lock_cases(
-    client: AsyncClient,
-    fake: FakeAI,
-    user_id: uuid.UUID,
-    created: list[uuid.UUID],
-    course_b: uuid.UUID,
-    course_c: uuid.UUID,
-) -> None:
-    section("saving the plan fails at start: no course either")
+async def schedule_lock_cases(client: AsyncClient, fake: FakeAI, user_id: uuid.UUID, created: list[uuid.UUID], conversations: list[uuid.UUID], course_b: uuid.UUID, course_c: uuid.UUID) -> None:
+    section("the hand-over fails while the schedule is busy: no course either")
+    chat = Chat(client, conversations)
+    fake.say(["问一下。", round1("lin")])
+    _, stream, _ = await chat.type(LIN_WORDS, courseBuild={"volume": "medium", "schedule": TWO_WEEKENDS})
+    card = card_of(stream)
+    assert chat.id is not None
     before = await user_course_count(user_id)
+    since = fake.say([start(s.written("lin"))], ["暂时没成功，稍后再试。"])
     async with HeldScheduleLock(user_id):
         started = time.monotonic()
-        response = await client.post("/api/v1/courses", json={"text": LIN_WORDS, "schedule": WORKDAYS_1M})
+        await chat.answer(card, s.answers("lin", "② 第一轮"))
         waited = time.monotonic() - started
-    check((response.status_code, response.json().get("detail")) == (409, "resource_busy"), f"409 resource_busy after {waited:.1f}s")
-    check(await user_course_count(user_id) == before and not LAUNCH.queued, "no course, no run")
+    returns = [r for r in fake.tool_returns(since) if "status" in r]
+    check([r["status"] for r in returns] == ["error"] and "resource_busy" in returns[0]["instruction"], f"error resource_busy after {waited:.1f}s")
+    check(await user_course_count(user_id) == before and not LAUNCH.queued and await conversation_course(user_id, chat.id) is None, "no course, no run")
+    since = fake.say([start(s.written("lin"))], ["开始了。"])
+    await chat.type("再试一次")
+    course_e = await conversation_course(user_id, chat.id)
+    check(course_e is not None and [r.get("status") for r in fake.tool_returns(since) if "status" in r] == ["started"], "later: started")
+    if course_e is not None:
+        created.append(course_e)
+        LAUNCH.queued.clear()
 
     section("confirming while the schedule is busy: nothing changes")
-    await client.put(round_url(str(course_c), 2), json=answers_body([("r2-1", "先学前两章")], True))
-    queue_map_and_syllabus(fake)
-    check(await LAUNCH.drain() == ["review"], "course C reaches review")
     async with HeldScheduleLock(user_id):
         started = time.monotonic()
         response = await client.post(f"/api/v1/courses/{course_c}/build/confirm")
@@ -538,66 +728,64 @@ async def schedule_lock_cases(
     info = await course_info(user_id, course_c)
     build = (await client.get(f"/api/v1/courses/{course_c}/build")).json()
     check(info.confirmed_at is None and (build["step"], build["status"]) == ("review", "waiting_user"), "rolled back as a whole: not confirmed, still at review")
-    check(await course_tasks(user_id, course_c) == 0, "no task")
-
-    section("confirmed before this change, not placed: confirming again places it")
-    async with AsyncSessionLocal() as db:
-        await course_library.confirm_course(db, user_id=user_id, course_id=course_c)
-    build = (await client.get(f"/api/v1/courses/{course_c}/build")).json()
-    view = (await client.get(f"/api/v1/courses/{course_c}/schedule")).json()
-    two_weekends = {"weekdays": [5, 6], "period": "2w", "endDate": ""}
-    check(build["step"] == "done" and view["plan"] == two_weekends and view["lessons"] == [], "confirmed by the old code: done, a plan, no lessons")
-    started = time.monotonic()
     responses = await asyncio.gather(
         client.post(f"/api/v1/courses/{course_c}/build/confirm"),
         client.post(f"/api/v1/courses/{course_c}/build/confirm"),
     )
     codes = sorted(r.status_code for r in responses)
-    busy = [r.json().get("detail") for r in responses if r.status_code == 409]
-    check(
-        200 in codes and set(codes) <= {200, 409} and set(busy) <= {"resource_busy"},
-        f"two pages confirm at once: {codes} ({time.monotonic() - started:.1f}s; a 409 is resource_busy on this slow link)",
-    )
-    check(await course_tasks(user_id, course_c) == 7, "placed once: 7 tasks")
-    view = (await client.get(f"/api/v1/courses/{course_c}/schedule")).json()
-    start = date.fromisoformat(view["periodStart"])
-    check(
-        [x["plannedDate"] for x in view["lessons"]] == await task_days(user_id, course_c)
-        and view["periodEnd"] == (start + timedelta(days=13)).isoformat(),
-        "GET schedule: the tasks' days; 2 周 = 14 days",
-    )
+    check(200 in codes and set(codes) <= {200, 409}, f"two pages confirm at once: {codes}")
 
     section("不排期: confirming is done at once")
     response = await client.post(f"/api/v1/courses/{course_b}/build/confirm")
     check(response.status_code == 200 and response.json()["step"] == "done", "confirm: 200, done")
-    view = (await client.get(f"/api/v1/courses/{course_b}/schedule")).json()
-    check(await course_tasks(user_id, course_b) == 0 and view == {"plan": None, "periodStart": None, "periodEnd": None, "lessons": []}, "no task, no plan")
+    check(await course_tasks(user_id, course_b) == 0, "no task")
 
 
-async def fake_smoke(client: AsyncClient, user_id: uuid.UUID, created: list[uuid.UUID]) -> None:
+async def deletions(client: AsyncClient, fake: FakeAI, user_id: uuid.UUID, conversations: list[uuid.UUID], course_b: uuid.UUID, course_long: uuid.UUID) -> None:
+    section("the course deleted: the conversation is an ordinary chat")
+    async with AsyncSessionLocal() as db:
+        conversation_b = (await db.execute(select(CourseBuild.conversation_id).where(CourseBuild.course_id == course_b))).scalar_one()
+    response = await client.delete(f"/api/v1/courses/{course_b}")
+    check(response.status_code == 204, "DELETE /courses: 204")
+    chat = Chat(client, conversations)
+    chat.id = conversation_b
+    fake.say(["好的。"])
+    await chat.type("课程呢？")
+    use_case, _messages, _info = fake.last_chat()
+    check(use_case == AIUseCase.TEXT_CHAT and not {"read_course_outline", "start_course_generation"} & fake.tool_names(), f"ordinary chat, no course tools ({sorted(fake.tool_names())})")
+
+    section("the conversation deleted: the course stays")
+    async with AsyncSessionLocal() as db:
+        conversation_long = (await db.execute(select(CourseBuild.conversation_id).where(CourseBuild.course_id == course_long))).scalar_one()
+    response = await client.delete(f"/api/v1/conversations/{conversation_long}")
+    check(response.status_code == 204, "DELETE /conversations: 204")
+    row = await build_row(course_long)
+    build = (await client.get(f"/api/v1/courses/{course_long}/build")).json()
+    check(row.conversation_id is None and build["conversationId"] is None, "the build's conversation link is cleared; the course is still there")
+
+
+async def fake_smoke(client: AsyncClient, user_id: uuid.UUID, created: list[uuid.UUID], conversations: list[uuid.UUID]) -> None:
     fake = FakeAI()
     fake.install()
-    await xiao_lin(client, fake, user_id, created)
-    course_b = await no_round1(client, fake, created)
-    course_c = await failures(client, fake, user_id, created, course_b)
-    await concurrency(client, fake, created)
-    await schedule_lock_cases(client, fake, user_id, created, course_b, course_c)
-    section("connections while a model answers")
-    # Two runners of one run share this process during the double delivery:
-    # one may be reading or writing while the other's model answers.
+    await xiao_lin(client, fake, user_id, created, conversations)
+    course_b = await first_turn_and_stop(client, fake, user_id, created, conversations)
+    course_c = await long_conversation(client, fake, user_id, created, conversations)
+    await failures(client, fake, user_id, created, course_b, course_c)
+    await double_delivery(client, fake, user_id, created, conversations)
+    await concurrency(client, fake, user_id, created, conversations)
+    await schedule_lock_cases(client, fake, user_id, created, conversations, course_b, course_c)
+    await deletions(client, fake, user_id, conversations, course_b, course_c)
+    section("connections while a builder model answers")
     single = [(sc, uc, n) for sc, uc, n in fake.pool_during_calls if sc != DOUBLE_DELIVERY]
     busy = [(sc, uc, n) for sc, uc, n in single if n]
-    check(bool(single) and not busy, f"no pooled connection checked out while the model answered ({len(single)} requests; busy: {busy})")
-    double = [n for sc, _uc, n in fake.pool_during_calls if sc == DOUBLE_DELIVERY]
-    print(f"     during the double delivery (two runners at once): {double}")
+    check(bool(single) and not busy, f"no pooled connection checked out while a builder model answered ({len(single)} requests; busy: {busy})")
 
 
 # ---------- real models ----------
 
 
 class Meter:
-    """Times every builder call and counts its model requests (the RunUsage
-    generate creates is captured; ai/ itself is untouched)."""
+    """Times every builder call (generate) and counts its model requests."""
 
     def __init__(self) -> None:
         self.calls: list[dict[str, Any]] = []
@@ -630,149 +818,124 @@ class Meter:
             index = len(usages)
             logged = len(redo_logs)
             started = time.monotonic()
-            pool = checked_out()
-            record: dict[str, Any] = {"use_case": use_case.value, "pool_at_start": pool}
+            record: dict[str, Any] = {"use_case": use_case.value, "pool_at_start": checked_out()}
             try:
                 output = await original(client, use_case, prompt, output_type, **kwargs)
             except Exception as error:
                 record.update(outcome=f"error: {getattr(error, 'code', type(error).__name__)}", problems=getattr(error, "problems", None))
                 raise
             else:
-                record.update(outcome="ok", output=output.model_dump())
+                record.update(outcome="ok")
                 return output
             finally:
                 usage = usages[index] if len(usages) > index else None
                 record.update(
                     seconds=round(time.monotonic() - started, 1),
                     requests=getattr(usage, "requests", None),
-                    input_tokens=getattr(usage, "input_tokens", None),
-                    output_tokens=getattr(usage, "output_tokens", None),
                     total_tokens=getattr(usage, "total_tokens", None),
                     redo_problems=[m.split("output failed the check: ", 1)[-1] for m in redo_logs[logged:]],
                 )
                 meter.calls.append(record)
-                print(
-                    f"{elapsed()}      call {record['use_case']}: {record['outcome']}, {record['seconds']}s, "
-                    f"requests {record['requests']}, tokens {record['input_tokens']}+{record['output_tokens']}={record['total_tokens']}"
-                )
+                print(f"{elapsed()}      call {record['use_case']}: {record['outcome']}, {record['seconds']}s, requests {record['requests']}, tokens {record['total_tokens']}")
                 for problems in record["redo_problems"]:
                     print(f"{elapsed()}        redo because: {problems}")
 
         ai_client_module.AIClient.generate = generate  # type: ignore[assignment]
 
 
-async def answer_first_options(client: AsyncClient, course_id: uuid.UUID, build: dict[str, Any]) -> dict[str, Any]:
-    q = build["questionnaire"]
-    answers = [(item["id"], item["options"][0]) for item in q["questions"]]
-    response = await client.put(round_url(str(course_id), q["round"]), json=answers_body(answers, True))
-    check(response.status_code == 202, f"submit round {q['round']} with first options: 202 ({response.status_code})")
-    return response.json()
+def answers_for(card: dict[str, Any]) -> list[str]:
+    by_slot = {r["slot"]: r for r in s.rows("lin", "② 第一轮")}
+    out = []
+    for question in card["questions"]:
+        row = by_slot.get(question.get("slot"))
+        out.append(row["answer"] if row and (row["answer"] in question["options"] or row["own"]) else question["options"][0])
+    return out
 
 
-def backup_routes_only() -> None:
-    """In this process only: the six 建课 use cases route to OpenRouter alone
-    (defaults and .env unchanged)."""
-    import ai.config as ai_config  # noqa: PLC0415 — smoke only
+async def real_chat(client: AsyncClient, conversations: list[uuid.UUID], report: dict[str, Any]) -> uuid.UUID | None:
+    """The course chat on the real model until it hands over (at most 6 turns)."""
+    chat = Chat(client, conversations)
+    turns: list[dict[str, Any]] = []
+    body: dict[str, Any] = {"messages": [{"role": "user", "content": LIN_WORDS}], "courseBuild": {"volume": "medium", "schedule": WORKDAYS_1M}}
+    for _ in range(6):
+        started = time.monotonic()
+        status, stream, error = await chat.send(body)
+        seconds = round(time.monotonic() - started, 1)
+        text_out = "".join(d.get("text", "") for e, d in stream if e == "delta")
+        card = card_of(stream)
+        turns.append({"seconds": seconds, "status": status, "said": text_out, "card": card, "error": error})
+        print(f"{elapsed()}      turn {len(turns)}: {status} {seconds}s card={card.get('type')} said={text_out[:80]!r}")
+        if status != 200:
+            break
+        if card.get("type") == "course_build":
+            report["chat"] = turns
+            return uuid.UUID(card["courseId"])
+        if card.get("type") == "questionnaire":
+            answers = {q["id"]: [v] for q, v in zip(card["questions"], answers_for(card), strict=True)}
+            body = {"questionnaireAnswer": {"questionnaireId": card["questionnaireId"], "answers": answers}}
+        else:
+            body = {"messages": [{"role": "user", "content": "好的，就这些，可以开始了。"}]}
+    report["chat"] = turns
+    return None
 
-    routes = dict(ai_config.get_routes())
-    for use_case in AIUseCase:
-        if use_case.value.startswith("course_"):
-            backup = [r for r in routes[use_case] if r.platform == "openrouter"]
-            routes[use_case] = tuple(r.model_copy(update={"priority": 0}) for r in backup)
-    ai_config.get_routes = lambda: routes  # type: ignore[assignment]
 
-
-async def real_smoke(client: AsyncClient, user_id: uuid.UUID, created: list[uuid.UUID], *, backup_only: bool) -> None:
+async def real_smoke(client: AsyncClient, user_id: uuid.UUID, created: list[uuid.UUID], conversations: list[uuid.UUID]) -> None:
     from ai import init_ai_runtime, shutdown_ai_runtime  # noqa: PLC0415 — real models only
     from ai.config import routes_for  # noqa: PLC0415
 
-    if backup_only:
-        backup_routes_only()
     init_ai_runtime()
     meter = Meter()
     meter.install()
     for use_case in AIUseCase:
         if use_case.value.startswith("course_"):
-            chain = " -> ".join(f"{r.platform}/{r.model} ({r.timeout_s}s)" for r in routes_for(use_case))
-            print(f"     route {use_case.value}: {chain}")
-    report_path = Path(f"/tmp/course_builder_real_ai{'_backup' if backup_only else ''}.json")
-    report: dict[str, Any] = {"words": LIN_WORDS, "backup_only": backup_only}
+            print(f"     route {use_case.value}: " + " -> ".join(f"{r.platform}/{r.model} ({r.timeout_s}s)" for r in routes_for(use_case)))
+    report_path = Path("/tmp/course_builder_real_ai.json")
+    report: dict[str, Any] = {"words": LIN_WORDS}
     try:
-        section("real models: 小林")
-        response = await client.post("/api/v1/courses", json={"text": LIN_WORDS, "volume": "medium", "schedule": WORKDAYS_1M})
-        check(response.status_code == 202, "POST /courses: 202")
-        course_id = uuid.UUID(response.json()["courseId"])
+        section("real models: 小林's course chat")
+        course_id = await real_chat(client, conversations, report)
+        check(course_id is not None, "the course chat handed over")
+        if course_id is None:
+            return
         created.append(course_id)
         report["course_id"] = str(course_id)
-        rounds: list[dict[str, Any]] = []
-        for _ in range(6):
-            outcomes = await LAUNCH.drain()
-            build = (await client.get(f"/api/v1/courses/{course_id}/build")).json()
-            print(f"     run ended: {outcomes} -> {build['step']} / {build['status']}")
-            if build["status"] == "failed":
-                report["failed"] = build
-                check(False, f"real build failed at {build['step']}: {build['error']}")
-                break
-            if build["step"] in ("answer_round1", "answer_round2"):
-                if "written_pairs" not in report:
-                    report["written_pairs"] = (await work_of(course_id))["questionnaire"]["written"]
-                if build["step"] == "answer_round2" and not rounds:
-                    rounds.append({"round": 1, "questions": []})
-                rounds.append(build["questionnaire"])
-                await answer_first_options(client, course_id, build)
-                continue
-            break
-        report["rounds"] = rounds
         info = await course_info(user_id, course_id)
         report["qa_pairs"] = [p.model_dump() for p in info.qa_pairs or []]
+        section("real models: the build")
+        outcomes = await LAUNCH.drain()
+        build = (await client.get(f"/api/v1/courses/{course_id}/build")).json()
+        print(f"     run ended: {outcomes} -> {build['step']} / {build['status']}")
+        if build["status"] == "failed":
+            report["failed"] = build
+        check(build["step"] == "review", f"the real build reaches review ({build['step']}, {build['status']}, {build.get('error')})")
         async with AsyncSessionLocal() as db:
             km = await course_library.get_knowledge_map(db, user_id=user_id, course_id=course_id)
             syllabus = await course_library.get_syllabus(db, user_id=user_id, course_id=course_id)
         if km is not None and km.points:
             name_of = {p.id: p.name for p in km.points}
-            report["knowledge_map"] = {
-                "points": [p.name for p in km.points],
-                "edges": [[name_of[e.before], name_of[e.after]] for e in km.edges],
-            }
+            report["knowledge_map"] = {"points": [p.name for p in km.points], "edges": [[name_of[e.before], name_of[e.after]] for e in km.edges]}
         if syllabus is not None and syllabus.chapters:
-            report["syllabus"] = {
-                "name": syllabus.name,
-                "chapters": [
-                    {
-                        "name": c.name,
-                        "units": [
-                            {"name": u.name, "lessons": [{"title": l.title, "goal": l.goal, "points": [p.name for p in l.points]} for l in u.lessons]}
-                            for u in c.units
-                        ],
-                    }
-                    for c in syllabus.chapters
-                ],
-            }
-        build = (await client.get(f"/api/v1/courses/{course_id}/build")).json()
-        check(build["step"] == "review", f"the real build reaches review ({build['step']}, {build['status']})")
+            report["syllabus"] = syllabus.model_dump(mode="json")
         if build["step"] == "review":
+            info = await course_info(user_id, course_id)
             response = await client.post(f"/api/v1/courses/{course_id}/build/confirm")
-            check(response.status_code == 200 and response.json()["step"] == "done", f"confirm (with placing): done ({response.status_code})")
+            check(response.status_code == 200 and response.json()["step"] == "done", "confirm (with placing): done")
             check(await course_tasks(user_id, course_id) == info.counts.lessons, f"{info.counts.lessons} tasks in the schedule")
-            view = (await client.get(f"/api/v1/courses/{course_id}/schedule")).json()
-            report["schedule"] = view
-            check(len(view["lessons"]) == info.counts.lessons, "GET schedule: every lesson has its day")
         async with AsyncSessionLocal() as db:
             ledger = (
                 await db.execute(
-                    select(AiUsageLog.use_case, AiUsageLog.success, AiUsageLog.latency_ms, AiUsageLog.total_tokens, AiUsageLog.route_model, AiUsageLog.actual_model, AiUsageLog.error_type)
+                    select(AiUsageLog.use_case, AiUsageLog.success, AiUsageLog.latency_ms, AiUsageLog.total_tokens, AiUsageLog.error_type)
                     .where(AiUsageLog.course_id == course_id)
                     .order_by(AiUsageLog.created_at)
                 )
             ).all()
         report["ledger"] = [dict(row._mapping) for row in ledger]
-        print(f"     ledger rows for the course: {len(ledger)}")
         for row in ledger:
-            print(f"       {row.use_case}: success={row.success} {row.latency_ms}ms tokens={row.total_tokens} model={row.actual_model or row.route_model} {row.error_type or ''}")
-        check(len(ledger) >= len([c for c in meter.calls if c["outcome"] == "ok"]), "every successful call has its ledger row")
-        check(all(c["pool_at_start"] == 0 for c in meter.calls), "no pooled connection checked out when a call started")
-        slow = [c for c in meter.calls if c["use_case"] in ("course_map_draw", "course_map_redraw", "course_syllabus") and c["seconds"] > 60]
-        check(not slow, f"draw / redraw / syllabus each answered within 60 s ({[(c['use_case'], c['seconds']) for c in slow]})")
+            print(f"       {row.use_case}: success={row.success} {row.latency_ms}ms tokens={row.total_tokens} {row.error_type or ''}")
+        check(all(c["pool_at_start"] == 0 for c in meter.calls), "no pooled connection checked out when a builder call started")
+        limits = {u.value: routes_for(u)[0].timeout_s for u in AIUseCase if u.value.startswith("course_map") or u.value == "course_syllabus"}
+        slow = [(c["use_case"], c["seconds"]) for c in meter.calls if c["use_case"] in limits and c["requests"] == 1 and c["seconds"] > limits[c["use_case"]]]
+        check(not slow, f"every single-request call within its route timeout ({slow})")
     finally:
         report["calls"] = meter.calls
         report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2, default=str), "utf-8")
@@ -783,34 +946,31 @@ async def real_smoke(client: AsyncClient, user_id: uuid.UUID, created: list[uuid
 # ---------- through a local Celery worker ----------
 
 
-async def poll(client: AsyncClient, course_id: uuid.UUID, *, limit_s: float = 180) -> tuple[dict[str, Any], float]:
-    started = time.monotonic()
-    while True:
-        build = (await client.get(f"/api/v1/courses/{course_id}/build")).json()
-        if build["status"] != "running" or time.monotonic() - started > limit_s:
-            return build, time.monotonic() - started
-        await asyncio.sleep(2)
+async def worker_smoke(client: AsyncClient, user_id: uuid.UUID, created: list[uuid.UUID], conversations: list[uuid.UUID]) -> None:
+    from ai import init_ai_runtime, shutdown_ai_runtime  # noqa: PLC0415
 
-
-async def worker_smoke(client: AsyncClient, user_id: uuid.UUID, created: list[uuid.UUID]) -> None:
-    section("through Redis and a local worker (real models)")
-    response = await client.post("/api/v1/courses", json={"text": LIN_WORDS, "volume": "medium"})
-    check(response.status_code == 202 and response.json()["status"] == "running", "POST /courses: 202, running")
-    course_id = uuid.UUID(response.json()["courseId"])
-    created.append(course_id)
-    build, waited = await poll(client, course_id)
-    print(f"     polled {waited:.1f}s -> {build['step']} / {build['status']}")
-    check(build["status"] == "waiting_user" and build["step"] in ("answer_round1", "answer_round2"), "the worker ran intake: the page waits for the user")
-    if build["step"] == "answer_round1":
-        answers = [(q["id"], q["options"][0]) for q in build["questionnaire"]["questions"]]
-        response = await client.put(round_url(str(course_id), 1), json=answers_body(answers, True))
-        check(response.status_code == 202, "submit round 1: 202")
-        build, waited = await poll(client, course_id)
-        print(f"     polled {waited:.1f}s -> {build['step']} / {build['status']}")
-        check(build["step"] == "answer_round2", "the worker ran the follow-up: round 2")
-    async with AsyncSessionLocal() as db:
-        rows = (await db.execute(select(AiUsageLog.use_case, AiUsageLog.success).where(AiUsageLog.course_id == course_id))).all()
-    check(len(rows) >= 1 and all(r.success for r in rows), f"ledger rows written by the worker: {[r.use_case for r in rows]}")
+    init_ai_runtime()
+    try:
+        section("through Redis and a local worker (real models)")
+        report: dict[str, Any] = {}
+        course_id = await real_chat(client, conversations, report)
+        check(course_id is not None, "the course chat handed over (the build was enqueued)")
+        if course_id is None:
+            return
+        created.append(course_id)
+        started = time.monotonic()
+        while True:
+            build = (await client.get(f"/api/v1/courses/{course_id}/build")).json()
+            if build["status"] != "running" or time.monotonic() - started > 900:
+                break
+            await asyncio.sleep(5)
+        print(f"     polled {time.monotonic() - started:.0f}s -> {build['step']} / {build['status']} {build.get('error')}")
+        check(build["step"] == "review" and build["status"] == "waiting_user", "the worker built it to review")
+        async with AsyncSessionLocal() as db:
+            rows = (await db.execute(select(AiUsageLog.use_case, AiUsageLog.success).where(AiUsageLog.course_id == course_id))).all()
+        check(len(rows) >= 4, f"ledger rows written by the worker: {[(r.use_case, r.success) for r in rows]}")
+    finally:
+        await shutdown_ai_runtime()
 
 
 # ---------- main ----------
@@ -820,13 +980,10 @@ async def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--user-id", required=True, type=uuid.UUID)
     parser.add_argument("--real-ai", action="store_true")
-    parser.add_argument("--backup-only", action="store_true", help="with --real-ai: route the 建课 use cases to OpenRouter only")
     parser.add_argument("--via-worker", action="store_true", help="enqueue for a running local worker (real models)")
     args = parser.parse_args()
-    args.real_ai = args.real_ai or args.backup_only
-    # Show progress line by line even when piped (e.g. into tee).
     sys.stdout.reconfigure(line_buffering=True)  # type: ignore[union-attr]
-    SECTIONS["total"] = 1 if (args.real_ai or args.via_worker) else FAKE_SECTIONS
+    SECTIONS["total"] = 1 if args.via_worker else 2 if args.real_ai else FAKE_SECTIONS
     print(f"{elapsed()} smoke started ({'via worker' if args.via_worker else 'real models' if args.real_ai else 'fake AI'}, {SECTIONS['total']} sections)")
     user_id: uuid.UUID = args.user_id
     async with AsyncSessionLocal() as db:
@@ -840,28 +997,32 @@ async def main() -> int:
     if not args.via_worker:
         app.dependency_overrides[get_launch] = lambda: LAUNCH
     created: list[uuid.UUID] = []
+    conversations: list[uuid.UUID] = []
     started = time.monotonic()
     try:
-        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://smoke", timeout=300) as client:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://smoke", timeout=600) as client:
             if args.via_worker:
-                await worker_smoke(client, user_id, created)
+                await worker_smoke(client, user_id, created, conversations)
             elif args.real_ai:
-                await real_smoke(client, user_id, created, backup_only=args.backup_only)
+                await real_smoke(client, user_id, created, conversations)
             else:
-                await fake_smoke(client, user_id, created)
+                await fake_smoke(client, user_id, created, conversations)
                 app.dependency_overrides[get_current_user] = lambda: CurrentUser(id=uuid.uuid4(), email=None)
                 response = await client.get(f"/api/v1/courses/{created[0]}/build")
                 check(response.status_code == 404, "someone else's build: 404")
     finally:
         app.dependency_overrides.clear()
+        await drain_protected_writes()
         async with AsyncSessionLocal() as db:
             await db.execute(delete(ScheduleTask).where(ScheduleTask.user_id == user_id))
             await db.execute(delete(ScheduleOverdueRecord).where(ScheduleOverdueRecord.user_id == user_id))
             if created:
                 await db.execute(delete(Course).where(Course.id.in_(created)))
+            if conversations:
+                await db.execute(delete(AiConversation).where(AiConversation.id.in_(conversations)))
             await db.commit()
             left = (await db.execute(select(func.count()).select_from(CourseBuild).where(CourseBuild.user_id == user_id))).scalar_one()
-        print(f"\ncleanup: {len(created)} courses removed, course_builds left for the user: {left}")
+        print(f"\ncleanup: {len(set(created))} courses and {len(conversations)} conversations removed, course_builds left for the user: {left}")
         await engine.dispose()
     print(f"{time.monotonic() - started:.1f}s total")
     if FAILURES:

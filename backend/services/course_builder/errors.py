@@ -2,19 +2,16 @@ from collections.abc import Sequence
 
 from core.errors import BusinessError
 
-# Refusals of a user action (HTTP).
+# Refusals of a user action or a hand-over.
 DEADLINE_NOT_AFTER_TODAY = "deadline_not_after_today"
 STEP_MISMATCH = "step_mismatch"
-ROUND_ALREADY_SUBMITTED = "round_already_submitted"
-UNKNOWN_QUESTION = "unknown_question"
-QUESTIONNAIRE_INCOMPLETE = "questionnaire_incomplete"
+# The six fixed slots don't all have somewhere to land; problems = the slots.
+REQUIREMENTS_INCOMPLETE = "requirements_incomplete"
 
 _STATUS = {
     DEADLINE_NOT_AFTER_TODAY: 422,
     STEP_MISMATCH: 409,
-    ROUND_ALREADY_SUBMITTED: 409,
-    UNKNOWN_QUESTION: 422,
-    QUESTIONNAIRE_INCOMPLETE: 422,
+    REQUIREMENTS_INCOMPLETE: 422,
 }
 
 # Why a run failed (shown in the build view's error, never raised as HTTP).
@@ -38,9 +35,9 @@ class AIStepFailed(Exception):
 
 
 class CourseBuilderError(BusinessError):
-    """A user action refused; nothing was written. A missing course, someone
-    else's, or a deleted one surfaces as the course library's
-    course_not_found."""
+    """A user action or a hand-over refused; nothing was written. A missing
+    course, someone else's, or a deleted one surfaces as the course
+    library's course_not_found."""
 
     def __init__(self, code: str, *, problems: Sequence[str] = (), message: str = "") -> None:
         super().__init__(code, _STATUS[code], message)

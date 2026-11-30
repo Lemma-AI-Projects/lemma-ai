@@ -26,23 +26,23 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from core.database import AsyncSessionLocal
 from core.errors import BusinessError
 from core.transaction import transaction
-from services import course_library, course_scheduling
-from services.course_builder import ai_steps, cross_check, questionnaire, settings, store, texts
+from services import course_library
+from services.course_builder import ai_steps, cross_check, settings, store, texts
 from services.course_builder.errors import INTERNAL_ERROR, AIStepFailed
 from services.course_builder.steps import current_step, facts_of, is_ai_step
 from services.course_builder.types import BuildStep, Work
 from services.course_library import CourseInfo, EdgeInput, KnowledgeMapInput
-from services.course_scheduling import SchedulePlan
 from services.product_params import COURSE_BUILDER
 
 logger = logging.getLogger("lemma.course_builder.runner")
 
-# Infrastructure constants. One AI call (redos and platform fallback
-# included) may take at most AI_CALL_LIMIT_S; the lease is renewed before
-# every call and outlasts one call plus its write, so a dead task shows as
-# stalled after at most LEASE_S.
-AI_CALL_LIMIT_S = 240.0
-LEASE_S = 300.0
+# Infrastructure constants. One AI call (redos included) may take at most
+# AI_CALL_LIMIT_S: a drawing call is allowed 180 s and two redos may follow a
+# failed check, so 600 s. The lease is renewed before every call and outlasts
+# one call plus its write, so a dead task shows as stalled after at most
+# LEASE_S.
+AI_CALL_LIMIT_S = 600.0
+LEASE_S = 660.0
 
 RANGES = COURSE_BUILDER.volume_point_ranges
 
@@ -60,7 +60,6 @@ class _Context:
     call: ai_steps.Call
     course: CourseInfo
     work: Work
-    plan: SchedulePlan | None
     knowledge_map: KnowledgeMapInput | None
 
     async def renew(self) -> None:
@@ -89,44 +88,6 @@ def _need(ctx: _Context) -> str:
 
 
 # ---------- the AI steps: call(s), then what to write ----------
-
-
-async def _intake(ctx: _Context) -> Write:
-    output = await _ai(
-        ai_steps.intake(
-            ctx.call,
-            original=ctx.course.original_request,
-            settings_text=settings.settings_lines(ctx.course.volume, _plan_input(ctx.plan), RANGES),
-        )
-    )
-
-    async def write(db: AsyncSession, row: store.BuildRow) -> None:
-        work = row.work.model_copy(update={"questionnaire": questionnaire.from_intake(output)})
-        await store.save_work(db, course_id=row.course_id, work=work)
-
-    return write
-
-
-async def _followup(ctx: _Context) -> Write:
-    current = ctx.work.questionnaire
-    if current is None:
-        raise AIStepFailed(INTERNAL_ERROR, ["问卷过程不见了"])
-    output = await _ai(
-        ai_steps.followup(
-            ctx.call,
-            original=ctx.course.original_request,
-            pairs=questionnaire.answered_pairs(current),
-            settings_text=settings.settings_lines(ctx.course.volume, _plan_input(ctx.plan), RANGES),
-            count_range=COURSE_BUILDER.round2_question_range,
-        )
-    )
-
-    async def write(db: AsyncSession, row: store.BuildRow) -> None:
-        fresh = row.work.questionnaire or current
-        work = row.work.model_copy(update={"questionnaire": questionnaire.with_round2(fresh, output)})
-        await store.save_work(db, course_id=row.course_id, work=work)
-
-    return write
 
 
 async def _draw_map(ctx: _Context) -> Write:
@@ -203,8 +164,6 @@ async def _arrange_syllabus(ctx: _Context) -> Write:
 
 
 _STEPS: dict[str, Callable[[_Context], Awaitable[Write]]] = {
-    "intake": _intake,
-    "followup": _followup,
     "draw_map": _draw_map,
     "cross_check_map": _cross_check_map,
     "arrange_syllabus": _arrange_syllabus,
@@ -212,14 +171,6 @@ _STEPS: dict[str, Callable[[_Context], Awaitable[Write]]] = {
 
 
 # ---------- reading and writing around the calls ----------
-
-
-def _plan_input(plan: SchedulePlan | None) -> course_scheduling.PlanInput | None:
-    if plan is None:
-        return None
-    return course_scheduling.PlanInput(
-        study_weekdays=plan.study_weekdays, period=plan.period, deadline=plan.deadline
-    )
 
 
 async def _map_by_name(
@@ -251,18 +202,13 @@ async def _prepare(course_id: uuid.UUID, run_id: uuid.UUID) -> tuple[BuildStep, 
             await store.finish_run(db, course_id=course_id)
             return step
         await store.renew_lease(db, course_id=course_id, lease_s=LEASE_S)
-        plan = (
-            await course_scheduling.get_plan(db, user_id=row.user_id, course_id=course_id)
-            if step in ("intake", "followup")
-            else None
-        )
         knowledge_map = (
             await _map_by_name(db, user_id=row.user_id, course_id=course_id)
             if step == "arrange_syllabus"
             else None
         )
     call = ai_steps.Call(course_id=course_id, user_id=row.user_id, retries=COURSE_BUILDER.check_retries)
-    return step, _Context(course_id, run_id, call, course, row.work, plan, knowledge_map)
+    return step, _Context(course_id, run_id, call, course, row.work, knowledge_map)
 
 
 async def _write(course_id: uuid.UUID, run_id: uuid.UUID, step: BuildStep, write: Write) -> str | None:

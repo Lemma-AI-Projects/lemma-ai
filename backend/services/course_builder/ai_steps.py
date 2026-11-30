@@ -1,4 +1,5 @@
-"""The six AI calls of the course builder.
+"""The four AI calls of the course builder (the requirements are settled in
+the course chat before a build exists).
 
 No database in here (the dependency test keeps it that way): everything a
 call needs is read beforehand and passed in, and every check handed to
@@ -16,17 +17,15 @@ from dataclasses import dataclass
 from typing import Any
 
 from ai import AIError, AIOutputRejectedError, AIUseCase, ChatMessage, ai_client, render_user_prompt
-from services.course_builder import cross_check, map_checks, questionnaire, syllabus_checks, texts
+from services.course_builder import cross_check, map_checks, syllabus_checks, texts
 from services.course_builder.errors import AIStepFailed
 from services.course_builder.types import (
     DrawOutput,
-    FollowupOutput,
-    IntakeOutput,
     RedrawOutput,
     RulingOutput,
     SyllabusOutput,
 )
-from services.course_library import EdgeInput, KnowledgeMapInput, QAPair, SyllabusInput
+from services.course_library import EdgeInput, KnowledgeMapInput, SyllabusInput
 
 logger = logging.getLogger("lemma.course_builder.ai_steps")
 
@@ -82,43 +81,6 @@ async def _generate[T](
 def _map(points: list[str], edges: list[Any]) -> KnowledgeMapInput:
     return KnowledgeMapInput(
         points=list(points), edges=[EdgeInput(before=e.before, after=e.after) for e in edges]
-    )
-
-
-# ---------- 问卷 ----------
-
-
-async def intake(call: Call, *, original: str, settings_text: str) -> IntakeOutput:
-    """① 读原话: written pairs and round 1 questions. Check one."""
-    prompt = render_user_prompt(
-        AIUseCase.COURSE_INTAKE,
-        {"original": json.dumps(original, ensure_ascii=False), "settings": settings_text},
-    )
-    return await _generate(
-        call, AIUseCase.COURSE_INTAKE, prompt, IntakeOutput, questionnaire.intake_problems
-    )
-
-
-async def followup(
-    call: Call,
-    *,
-    original: str,
-    pairs: list[QAPair],
-    settings_text: str,
-    count_range: tuple[int, int],
-) -> FollowupOutput:
-    """③ 写第二轮: reads the original words and every pair so far. Check two."""
-    prompt = render_user_prompt(
-        AIUseCase.COURSE_FOLLOWUP,
-        {"need": texts.need_text(original, pairs), "settings": settings_text},
-    )
-    return await _generate(
-        call,
-        AIUseCase.COURSE_FOLLOWUP,
-        prompt,
-        FollowupOutput,
-        lambda output: questionnaire.followup_problems(output, count_range),
-        prompt_vars={"round2_min": str(count_range[0]), "round2_max": str(count_range[1])},
     )
 
 

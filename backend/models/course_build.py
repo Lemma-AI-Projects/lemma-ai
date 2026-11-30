@@ -20,6 +20,10 @@ class CourseBuild(Base):
 
     run_id fences runs: a task writes only while its run_id is still the
     row's, so a stale or re-delivered task can never overwrite a newer run.
+
+    conversation_id is the 课程生成模式 conversation the course was handed
+    over from: one course per conversation. SET NULL when the conversation
+    is deleted — the course stays.
     """
 
     __tablename__ = "course_builds"
@@ -30,8 +34,10 @@ class CourseBuild(Base):
         CheckConstraint(
             "(run_status = 'failed') = (error_code is not null)", name="ck_course_builds_error"
         ),
-        # One course per "send" click: the same request id gives back the same course.
+        # Retired with POST /courses: no longer written, dropped in a later
+        # revision (rules 第七章: stop using, then drop).
         UniqueConstraint("user_id", "request_id", name="uq_course_builds_user_id_request_id"),
+        UniqueConstraint("conversation_id", name="uq_course_builds_conversation_id"),
     )
 
     course_id: Mapped[uuid.UUID] = mapped_column(
@@ -45,6 +51,11 @@ class CourseBuild(Base):
         nullable=False,
     )
     request_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    conversation_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("ai_conversations.id", ondelete="SET NULL"),
+        nullable=True,
+    )
     run_status: Mapped[str] = mapped_column(String, nullable=False, server_default="idle")
     run_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
     lease_until: Mapped[datetime | None] = mapped_column(TIMESTAMP(timezone=True), nullable=True)

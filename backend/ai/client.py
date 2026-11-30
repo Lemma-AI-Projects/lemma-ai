@@ -29,6 +29,7 @@ from pydantic_ai.usage import RunUsage, UsageLimits
 from ai.agents import LemmaDeps, agent_for, structured_agent_for
 from ai.config import routes_for
 from ai.conversion import (
+    ToolLoopState,
     deltas_from_stream_event,
     extract_reasoning_text,
     response_cost_usd,
@@ -126,6 +127,7 @@ class AIClient:
         conversation_id: str | None = None,
         prompt_vars: dict[str, str] | None = None,
         tools: list[ToolBinding] | None = None,
+        extra_instructions: str | None = None,
     ) -> AsyncIterator[AIChunk]:
         """Yield typed AIChunk events. Errors end the stream with an `error`
         chunk: once the first token is out there is no silent model switching
@@ -134,24 +136,35 @@ class AIClient:
         `tools` binds channel-agnostic plugin tools (决策⑩-a 修订) for this
         turn: the framework runs the FC loop (tools survive FallbackModel
         platform failover), handlers are service-injected closures, and a
-        handler's `card` payload surfaces as AIChunk(kind="tool")."""
+        handler's `card` payload surfaces as AIChunk(kind="tool").
+
+        `extra_instructions` (already rendered from a template) is appended
+        to the use case's system prompt for this turn only."""
         if tools:
-            async for chunk in self._stream_chat_with_tools(
+            # Closed explicitly: on a consumer disconnect the inner generator
+            # must unwind in this task, not in a garbage-collector finalizer
+            # task where the framework's cancel scopes no longer belong.
+            inner = self._stream_chat_with_tools(
                 use_case,
                 messages,
                 tools,
                 user_id=user_id,
                 conversation_id=conversation_id,
                 prompt_vars=prompt_vars,
-            ):
-                yield chunk
+                extra_instructions=extra_instructions,
+            )
+            try:
+                async for chunk in inner:
+                    yield chunk
+            finally:
+                await inner.aclose()
             return
         tracker = None
         emitted_chars = 0
         full_reasoning_text = ""
         try:
             agent, deps, history, prompt, model, routes = self._prepare(
-                use_case, messages, user_id, prompt_vars
+                use_case, messages, user_id, prompt_vars, extra_instructions
             )
             tracker = start_tracking(
                 use_case, routes, user_id=user_id, conversation_id=conversation_id
@@ -284,26 +297,34 @@ class AIClient:
         user_id: str | None,
         conversation_id: str | None,
         prompt_vars: dict[str, str] | None,
+        extra_instructions: str | None = None,
     ) -> AsyncIterator[AIChunk]:
         """Tool-enabled streaming turn on the framework channel (agent.iter).
 
         The framework owns the FC loop (model -> tool -> feed-back -> continue)
         and FallbackModel keeps working, so tools survive a platform failover.
         We iterate graph nodes: model-request nodes stream delta/reasoning
-        chunks; tool cards pushed by handlers into `card_sink` are flushed as
-        AIChunk(kind="tool") as soon as the producing tool has run. Ledger,
+        chunks; tool cards pushed by handlers into the loop state are flushed
+        as AIChunk(kind="tool") as soon as the producing tool has run. Ledger,
         cancellation and empty-response discipline mirror the plain path.
+
+        A handler's `end_turn` stops the loop after its batch of tool calls:
+        the next node is the request carrying the tool results, which is not
+        sent; it is kept only in the serialized turn (raw_parts), so every
+        call there has its return. A turn whose only output is a card that
+        stands on its own (ToolResult.fallback_text) ends with `done`, not
+        with the empty-response error.
         """
         tracker = None
         emitted_chars = 0
         streamed_reasoning = ""
         full_reasoning_text = ""
-        card_sink: list[dict[str, Any]] = []
+        loop = ToolLoopState()
         try:
             agent, deps, history, prompt, model, routes = self._prepare(
-                use_case, messages, user_id, prompt_vars
+                use_case, messages, user_id, prompt_vars, extra_instructions
             )
-            toolset = to_pydantic_toolset(tools, card_sink)
+            toolset = to_pydantic_toolset(tools, loop)
             tracker = start_tracking(
                 use_case, routes, user_id=user_id, conversation_id=conversation_id
             )
@@ -322,9 +343,14 @@ class AIClient:
             interrupted: BaseException | None = None
             empty_response = False
             raw_parts = None
+            unsent: list[ModelMessage] = []
             try:
                 try:
                     async for node in run:
+                        if loop.end_turn:
+                            if Agent.is_model_request_node(node):
+                                unsent.append(node.request)
+                            break
                         if Agent.is_model_request_node(node):
                             async with node.stream(run.ctx) as node_stream:
                                 async for event in node_stream:
@@ -341,22 +367,27 @@ class AIClient:
                                         emitted_chars += len(text_delta)
                                         yield AIChunk(kind="delta", text=text_delta)
                         elif Agent.is_call_tools_node(node):
-                            # Tools execute while this stream is consumed;
-                            # flush cards promptly so the frontend mounts the
-                            # card before the closing answer streams.
+                            # Tools execute while this stream is consumed.
+                            # Cards go out once the batch has run, with the
+                            # framework's tool stream closed: a disconnect at
+                            # that yield then never strands the tool stream
+                            # (it runs in task groups), and the card still
+                            # reaches the frontend before the closing answer.
                             async with node.stream(run.ctx) as node_stream:
                                 async for _event in node_stream:
-                                    while card_sink:
-                                        yield AIChunk(
-                                            kind="tool", tool=card_sink.pop(0)
-                                        )
-                        while card_sink:
-                            yield AIChunk(kind="tool", tool=card_sink.pop(0))
+                                    pass
+                        while loop.cards:
+                            yield _card_chunk(loop.cards.pop(0))
 
                     token_usage = to_token_usage(run.usage)
                     result = run.result
-                    all_messages = result.all_messages() if result else []
-                    new_messages = result.new_messages() if result else []
+                    if result is not None:
+                        all_messages = result.all_messages()
+                        new_messages = result.new_messages()
+                    else:
+                        # Stopped by end_turn: the run never reached End.
+                        all_messages = [*run.all_messages(), *unsent]
+                        new_messages = [*run.new_messages(), *unsent]
                     actual_model, request_id = response_metadata(all_messages)
                     full_reasoning_text = (
                         extract_reasoning_text(new_messages) or streamed_reasoning
@@ -382,7 +413,7 @@ class AIClient:
                             cost_usd=response_cost_usd(all_messages),
                         )
                     )
-                    if emitted_chars > 0:
+                    if emitted_chars > 0 or loop.standalone_card:
                         yield AIChunk(kind="usage", usage=token_usage)
                         raw_parts = serialize_turn(new_messages)
                     else:
@@ -667,6 +698,7 @@ class AIClient:
         messages: list[ChatMessage],
         user_id: str | None,
         prompt_vars: dict[str, str] | None,
+        extra_instructions: str | None = None,
     ) -> tuple[
         Agent[LemmaDeps, str],
         LemmaDeps,
@@ -677,13 +709,18 @@ class AIClient:
     ]:
         agent = agent_for(use_case)
         routes = routes_for(use_case)
-        deps = LemmaDeps(
-            system_prompt=render_system_prompt(use_case, prompt_vars),
-            user_id=user_id,
-        )
+        system_prompt = render_system_prompt(use_case, prompt_vars)
+        if extra_instructions:
+            system_prompt = f"{system_prompt}\n\n{extra_instructions}"
+        deps = LemmaDeps(system_prompt=system_prompt, user_id=user_id)
         history, prompt = split_history_and_prompt(messages)
         model = resolve(use_case)
         return agent, deps, history, prompt, model, routes
+
+
+def _card_chunk(card: tuple[dict[str, Any], str | None]) -> AIChunk:
+    payload, fallback_text = card
+    return AIChunk(kind="tool", tool=payload, fallback_text=fallback_text)
 
 
 ai_client = AIClient()

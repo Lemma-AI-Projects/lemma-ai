@@ -9,7 +9,17 @@ SSE response starts (it travels in the X-Conversation-Id header):
 Persistence rule (拍板 2026-06-11): the user+assistant pair is written once
 the first token has been emitted — partial answers from a stop/error are kept
 (the user saw them, the tokens are paid for). If the turn fails before any
-output, nothing is written and a retry starts clean.
+output, nothing is written and a retry starts clean. A card that stands on
+its own (a questionnaire) counts as output: the turn is written with the
+card's fallback sentence when the model said nothing.
+
+A turn is either a typed message or the answer to an open questionnaire
+(services/questionnaire_service.py): the answer becomes the user message's
+text, with the questions and answers in its tool_json.
+
+A conversation started with course settings is in 课程生成模式
+(services/course_conversation_service.py): its turns get the course chat's
+prompt, model and tools until the course is confirmed or deleted.
 """
 
 import asyncio
@@ -25,12 +35,19 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ai import AIChunk, AIUseCase, ChatMessage, ai_client
 from core import aio
 from core.security import CurrentUser
+from models.ai_conversation import AiConversation
 from schemas.ai import ChatRequest
 from services import (
     conversation_service,
     conversation_tool_service,
+    course_builder,
+    course_conversation_service,
     project_service,
+    questionnaire_service,
 )
+from services.course_conversation_service import CourseTurn
+from services.questionnaire_service import QUESTIONNAIRE_CLOSED, QUESTIONNAIRE_NOT_FOUND, QuestionnaireError
+from services.user_service import local_today
 
 
 @dataclass
@@ -45,6 +62,16 @@ class TurnContext:
     new_conversation_title: str | None = None
     # New conversation born inside a project (ownership already verified).
     new_conversation_project_id: uuid.UUID | None = None
+    # New 课程生成模式 conversation: its course settings, written with the row.
+    new_conversation_course_settings: dict[str, Any] | None = None
+    # The user message's tool_json: the questionnaire this turn answers.
+    user_tool: dict[str, Any] | None = None
+    # Added to the system prompt for this turn (a questionnaire left open).
+    extra_instructions: str | None = None
+    # Where a course conversation stands; None for an ordinary chat.
+    course: CourseTurn | None = None
+    # The Celery enqueue a course hand-over starts its build with.
+    launch: course_builder.Launch | None = None
 
 
 # The previous turn's write is async (done doesn't wait for it); a fast
@@ -54,8 +81,24 @@ _LOOKUP_GRACE_ATTEMPTS = 8
 _LOOKUP_GRACE_INTERVAL_S = 0.25
 
 
+async def _course_of(
+    db: AsyncSession, user: CurrentUser, conversation: AiConversation
+) -> CourseTurn | None:
+    if conversation.course_settings_json is None:
+        return None
+    return await course_conversation_service.resolve(
+        db,
+        user_id=user.id,
+        conversation_id=conversation.id,
+        settings_json=conversation.course_settings_json,
+    )
+
+
 async def prepare_turn(
-    db: AsyncSession, payload: ChatRequest, user: CurrentUser
+    db: AsyncSession,
+    payload: ChatRequest,
+    user: CurrentUser,
+    launch: course_builder.Launch | None = None,
 ) -> TurnContext | None:
     """Resolve the conversation for this turn before streaming starts.
 
@@ -63,7 +106,11 @@ async def prepare_turn(
     turn that dies before the first token leaves no empty conversation behind.
     Returns None when the requested conversation doesn't belong to the caller
     (the API layer answers 404 — indistinguishable from "doesn't exist").
+    A questionnaire answer that can't be taken raises QuestionnaireError; a
+    course whose deadline is not after today, CourseBuilderError.
     """
+    if payload.questionnaire_answer is not None:
+        return await _prepare_answer_turn(db, payload, user, launch)
     content = payload.user_content
     if payload.conversation_id is None:
         if payload.project_id is not None:
@@ -73,6 +120,15 @@ async def prepare_turn(
             )
             if project is None:
                 return None
+        course = None
+        course_settings = None
+        if payload.course_build is not None:
+            settings = course_builder.CourseSettings.model_validate(payload.course_build.model_dump())
+            today = await local_today(db, user_id=user.id)
+            if course_builder.deadline_not_after_today(settings.schedule, today=today):
+                raise course_builder.CourseBuilderError(course_builder.DEADLINE_NOT_AFTER_TODAY)
+            course = course_conversation_service.new_course_turn(settings)
+            course_settings = settings.model_dump(mode="json")
         return TurnContext(
             conversation_id=uuid.uuid4(),
             user_id=user.id,
@@ -83,6 +139,9 @@ async def prepare_turn(
                 content
             ),
             new_conversation_project_id=payload.project_id,
+            new_conversation_course_settings=course_settings,
+            course=course,
+            launch=launch,
         )
 
     conversation = None
@@ -99,12 +158,62 @@ async def prepare_turn(
     rows = await conversation_service.load_recent_history(
         db, conversation_id=conversation.id
     )
+    pending = questionnaire_service.open_card([row.tool_json for row in rows])
     return TurnContext(
         conversation_id=conversation.id,
         user_id=user.id,
         user_content=content,
         user_sent_at=datetime.now(UTC),
         history=[ChatMessage(role=row.role, content=row.content_text) for row in rows],
+        extra_instructions=questionnaire_service.pending_note(pending) if pending else None,
+        course=await _course_of(db, user, conversation),
+        launch=launch,
+    )
+
+
+async def _prepare_answer_turn(
+    db: AsyncSession,
+    payload: ChatRequest,
+    user: CurrentUser,
+    launch: course_builder.Launch | None,
+) -> TurnContext | None:
+    """A turn that answers an open questionnaire. The lookup shares the
+    in-flight grace of prepare_turn: the turn that sent the questionnaire is
+    written just after its `done`."""
+    answer = payload.questionnaire_answer
+    assert answer is not None and payload.conversation_id is not None
+    conversation = None
+    found = None
+    for attempt in range(_LOOKUP_GRACE_ATTEMPTS):
+        conversation = await conversation_service.get_owned_conversation(
+            db, user_id=user.id, conversation_id=payload.conversation_id
+        )
+        if conversation is not None:
+            found = await questionnaire_service.find_for_answer(
+                db, conversation_id=conversation.id, questionnaire_id=answer.questionnaire_id
+            )
+            if found is not None:
+                break
+        if attempt < _LOOKUP_GRACE_ATTEMPTS - 1:
+            await asyncio.sleep(_LOOKUP_GRACE_INTERVAL_S)
+    if conversation is None:
+        return None
+    if found is None:
+        raise QuestionnaireError(QUESTIONNAIRE_NOT_FOUND)
+    card, status = found
+    if status != "open":
+        raise QuestionnaireError(QUESTIONNAIRE_CLOSED, f"questionnaire is {status}")
+    answers = questionnaire_service.check_answers(card["questions"], answer.answers)
+    rows = await conversation_service.load_recent_history(db, conversation_id=conversation.id)
+    return TurnContext(
+        conversation_id=conversation.id,
+        user_id=user.id,
+        user_content=questionnaire_service.render_answer_text(card["questions"], answers),
+        user_sent_at=datetime.now(UTC),
+        history=[ChatMessage(role=row.role, content=row.content_text) for row in rows],
+        user_tool=questionnaire_service.answer_tool(card, answers),
+        course=await _course_of(db, user, conversation),
+        launch=launch,
     )
 
 
@@ -123,18 +232,22 @@ async def stream_turn(context: TurnContext) -> AsyncIterator[AIChunk]:
 
     A `tool` chunk (a plugin card, e.g. desmos_graph) is captured as the
     turn's tool_ref and lands in ai_messages.tool_json, so history reload
-    re-renders the card in place.
+    re-renders the card in place. A card that stands on its own carries a
+    fallback sentence: when the turn ends without text it is sent as a
+    `delta` before `done`, and a stop or disconnect after the card writes the
+    turn with it, so the card is never shown without being kept.
     """
     parts: list[str] = []
     reasoning_parts: list[str] = []
     reasoning_text: str | None = None
     raw_parts: dict[str, Any] | None = None
     tool_ref: dict[str, Any] | None = None
+    fallback_text: str | None = None
     persist_task: asyncio.Task[Any] | None = None
 
     def ensure_persist_scheduled() -> asyncio.Task[Any] | None:
         nonlocal persist_task
-        assistant_text = "".join(parts)
+        assistant_text = "".join(parts) or fallback_text or ""
         assistant_reasoning_text = reasoning_text or "".join(reasoning_parts) or None
         if persist_task is None and assistant_text:
             persist_task = aio.spawn_protected(
@@ -143,30 +256,47 @@ async def stream_turn(context: TurnContext) -> AsyncIterator[AIChunk]:
                     user_id=context.user_id,
                     new_conversation_title=context.new_conversation_title,
                     new_conversation_project_id=context.new_conversation_project_id,
+                    new_conversation_course_settings=context.new_conversation_course_settings,
                     user_content=context.user_content,
                     user_sent_at=context.user_sent_at,
                     assistant_content=assistant_text,
                     assistant_reasoning_text=assistant_reasoning_text,
                     raw_parts=raw_parts,
                     tool_ref=tool_ref,
+                    user_tool_ref=context.user_tool,
                 )
             )
         return persist_task
 
     # New conversation: the row doesn't exist until persist_turn, so plugin
     # tools must not FK-link a graph to it — the message tool_json is the link.
-    tools = conversation_tool_service.build_global_tools(
-        user_id=context.user_id,
-        conversation_id=(
-            None if context.new_conversation_title else context.conversation_id
-        ),
-    )
+    is_new = context.new_conversation_title is not None
+    use_case = AIUseCase.TEXT_CHAT
+    prompt_vars = None
+    if context.course is not None:
+        use_case = course_conversation_service.use_case(context.course)
+        prompt_vars = course_conversation_service.prompt_vars(context.course)
+        tools = course_conversation_service.turn_tools(
+            context.course,
+            user_id=context.user_id,
+            conversation_id=context.conversation_id,
+            is_new=is_new,
+            user_tool=context.user_tool,
+            launch=context.launch,
+        )
+    else:
+        tools = conversation_tool_service.build_global_tools(
+            user_id=context.user_id,
+            conversation_id=None if is_new else context.conversation_id,
+        )
     chunk_stream = ai_client.stream_chat(
-        AIUseCase.TEXT_CHAT,
+        use_case,
         [*context.history, ChatMessage(role="user", content=context.user_content)],
         user_id=str(context.user_id),
         conversation_id=str(context.conversation_id),
+        prompt_vars=prompt_vars,
         tools=tools,
+        extra_instructions=context.extra_instructions,
     )
     try:
         async for chunk in chunk_stream:
@@ -178,9 +308,13 @@ async def stream_turn(context: TurnContext) -> AsyncIterator[AIChunk]:
             elif chunk.kind == "tool":
                 if chunk.tool:
                     tool_ref = chunk.tool
+                    fallback_text = chunk.fallback_text
             elif chunk.kind == "done":
                 raw_parts = chunk.raw_parts
                 reasoning_text = chunk.reasoning_text
+                if not parts and fallback_text:
+                    parts.append(fallback_text)
+                    yield AIChunk(kind="delta", text=fallback_text)
                 # Scheduled, NOT awaited: a DB roundtrip before `done` would
                 # hold the user's send button hostage (~1s on dev topology).
                 # Durability is guaranteed by the protected task; the

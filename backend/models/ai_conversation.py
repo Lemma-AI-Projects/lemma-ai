@@ -40,6 +40,14 @@ class AiConversation(Base):
         nullable=True,
     )
     title: Mapped[str | None] = mapped_column(String, nullable=True)
+    # 课程生成模式: the course settings the home page sent with the first
+    # message (course_builder.CourseSettings: {"volume", "schedule":
+    # {"weekdays", "period", "end_date"} | null}). NULL for an ordinary chat. Written with the conversation row and never
+    # changed; whether the course mode is still on is derived from the course
+    # (services/course_conversation_service.py).
+    course_settings_json: Mapped[dict[str, Any] | None] = mapped_column(
+        JSONB, nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(
         TIMESTAMP(timezone=True), nullable=False, server_default=func.now()
     )

@@ -51,7 +51,11 @@ class ConversationMessageOut(BaseModel):
     reasoning_text: str | None = None
     # Optional tool card attached to this turn (wire-shaped, e.g.
     # {"type": "desmos_graph", "graphId": "..."}); lets reload re-render the
-    # card in place. Sourced from the ai_messages.tool_json column.
+    # card in place. Sourced from the ai_messages.tool_json column. A
+    # questionnaire card ({"type": "questionnaire", ...}) also carries its
+    # derived "status" (open | answered | superseded); the user message that
+    # answered it carries {"type": "questionnaire_answer", "questionnaireId",
+    # "questions", "answers"}.
     tool: dict[str, Any] | None = Field(default=None, validation_alias="tool_json")
     created_at: datetime
 

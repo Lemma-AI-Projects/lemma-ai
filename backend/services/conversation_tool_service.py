@@ -1,4 +1,5 @@
-"""Global conversation plugin tools (Desmos 2D/3D 四件套; future plugins land here).
+"""Global conversation plugin tools (Desmos 2D/3D 四件套, the questionnaire;
+future plugins land here).
 
 Builds the per-turn ToolBindings that chat_service binds to the pydantic-ai
 framework loop. The tool TRUTH is single: specs from ai/tools/declarations,
@@ -17,18 +18,24 @@ imports services). All handlers share one mutable TurnToolContext:
   malformed payloads, but it cannot catch "valid yet quietly wrong" graphs
   (unescaped \\sin parses as s*i*n — plots fine, plots WRONG). Forcing the
   model to see the spec first shuts down that error class.
-- card_emitted enforces 一轮一图 ACROSS variants (the message tool_json is a
-  single card slot — one drawing per turn, be it 2D or 3D).
+- card_emitted enforces one card per turn ACROSS tools (the message
+  tool_json is a single card slot — one drawing, 2D or 3D, or one
+  questionnaire per turn).
 - last_graph_id lets read_current_graph see a graph rendered EARLIER IN THIS
   SAME TURN; otherwise it resolves through the persisted tool_json chain.
 
 Handlers never raise for business failures — they return structured statuses
 ({"status": "rejected"/"invalid"/...}) so the model self-corrects inside the
 tool loop instead of killing the stream.
+
+The questionnaire (ask_questionnaire) is bound when CHAT_QUESTIONNAIRE_ENABLED
+is on, and always in the course chat, which passes the slots its questions
+may name. Its card ends the turn (end_turn) and stands on its own
+(fallback_text): the user answers it next.
 """
 
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass, field
 
 from pydantic import BaseModel, ValidationError
@@ -41,12 +48,16 @@ from ai import (
     ToolBinding,
     ToolCall,
     ToolResult,
+    questionnaire_tool_spec,
+    render_template,
     tool_spec,
 )
 from ai.skills import skill_body, skill_names
+from ai.tools import ToolHandler
+from core.config import settings
 from core.database import AsyncSessionLocal
 from schemas.desmos import Desmos3DGraphPayload, DesmosGraphPayload
-from services import desmos_graph_service
+from services import desmos_graph_service, questionnaire_service
 
 
 @dataclass
@@ -101,15 +112,23 @@ def _wrapped_spec(skill_name: str) -> str:
 
 
 def build_global_tools(
-    *, user_id: uuid.UUID, conversation_id: uuid.UUID | None
+    *,
+    user_id: uuid.UUID,
+    conversation_id: uuid.UUID | None,
+    ctx: TurnToolContext | None = None,
+    questionnaire_slots: Sequence[str] | None = None,
 ) -> list[ToolBinding]:
     """The plugin ToolBindings for one turn.
 
     conversation_id is None only when the conversation row may not exist yet
     (new conversation's first turn) — graphs are then created unlinked and the
     message tool_json carries the link.
+
+    `ctx` lets a caller bind more tools that share this turn's card slot;
+    `questionnaire_slots` (the course chat) binds the questionnaire with a
+    slot on every question, whatever the setting says.
     """
-    ctx = TurnToolContext()
+    ctx = ctx if ctx is not None else TurnToolContext()
 
     async def load_skill_handler(
         call: ToolCall,
@@ -225,7 +244,7 @@ def build_global_tools(
             response["spec"] = _wrapped_spec(skill_name)
         yield ToolResult(response=response)
 
-    return [
+    bindings = [
         ToolBinding(spec=tool_spec(LOAD_SKILL), handler=load_skill_handler),
         *(
             ToolBinding(
@@ -236,3 +255,36 @@ def build_global_tools(
         ),
         ToolBinding(spec=tool_spec(READ_CURRENT_GRAPH), handler=read_handler),
     ]
+    if questionnaire_slots is not None or settings.chat_questionnaire_enabled:
+        bindings.append(
+            ToolBinding(
+                spec=questionnaire_tool_spec(questionnaire_slots),
+                handler=questionnaire_handler(ctx, questionnaire_slots),
+            )
+        )
+    return bindings
+
+
+def questionnaire_handler(ctx: TurnToolContext, slots: Sequence[str] | None) -> ToolHandler:
+    """ask_questionnaire: validate, then send the card and end the turn."""
+
+    async def handler(call: ToolCall) -> AsyncIterator[ToolResult]:
+        if ctx.card_emitted:
+            yield ToolResult(
+                response={"status": "rejected", "reason": render_template("tool_one_card")}
+            )
+            return
+        questions, errors = questionnaire_service.parse_questions(call.args, slots=slots)
+        if errors:
+            yield ToolResult(response={"status": "invalid", "errors": errors})
+            return
+        card = questionnaire_service.make_card(questions)
+        ctx.card_emitted = True
+        yield ToolResult(
+            response={"status": "sent", "questionnaireId": card["questionnaireId"]},
+            card=card,
+            end_turn=True,
+            fallback_text=questionnaire_service.FALLBACK_TEXT,
+        )
+
+    return handler

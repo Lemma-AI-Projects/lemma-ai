@@ -19,6 +19,7 @@ _B = CourseBuild
 _COLUMNS = (
     _B.course_id,
     _B.user_id,
+    _B.conversation_id,
     _B.run_status,
     _B.run_id,
     _B.lease_until,
@@ -34,6 +35,7 @@ _COLUMNS = (
 class BuildRow:
     course_id: uuid.UUID
     user_id: uuid.UUID
+    conversation_id: uuid.UUID | None
     run: RunState
     work: Work
     updated_at: datetime
@@ -62,6 +64,7 @@ async def read(
     return BuildRow(
         course_id=row.course_id,
         user_id=row.user_id,
+        conversation_id=row.conversation_id,
         run=RunState(
             status=row.run_status,
             run_id=row.run_id,
@@ -75,12 +78,13 @@ async def read(
     )
 
 
-async def find_by_request(
-    db: AsyncSession, *, user_id: uuid.UUID, request_id: str
+async def find_by_conversation(
+    db: AsyncSession, *, user_id: uuid.UUID, conversation_id: uuid.UUID
 ) -> uuid.UUID | None:
+    """The course handed over from this conversation, deleted or not."""
     return (
         await db.execute(
-            select(_B.course_id).where(_B.user_id == user_id, _B.request_id == request_id)
+            select(_B.course_id).where(_B.user_id == user_id, _B.conversation_id == conversation_id)
         )
     ).scalar_one_or_none()
 
@@ -94,7 +98,7 @@ async def insert_running(
     *,
     course_id: uuid.UUID,
     user_id: uuid.UUID,
-    request_id: str | None,
+    conversation_id: uuid.UUID,
     run_id: uuid.UUID,
     lease_s: float,
 ) -> None:
@@ -102,7 +106,7 @@ async def insert_running(
         insert(_B).values(
             course_id=course_id,
             user_id=user_id,
-            request_id=request_id,
+            conversation_id=conversation_id,
             run_status="running",
             run_id=run_id,
             lease_until=_lease(lease_s),

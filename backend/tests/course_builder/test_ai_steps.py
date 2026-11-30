@@ -1,4 +1,4 @@
-"""The six AI calls with a scripted model: what each call sends, which check
+"""The four AI calls with a scripted model: what each call sends, which check
 it runs (and that a failed check goes back for a redo), what it returns,
 and how a failure surfaces."""
 
@@ -14,14 +14,11 @@ from services.course_builder import ai_steps, cross_check, settings, texts
 from services.course_builder.errors import AIStepFailed
 from services.course_builder.types import (
     DrawOutput,
-    FollowupOutput,
     MapEdge,
     RedrawOutput,
     RulingAnswer,
     RulingOutput,
-    ScheduleChoice,
 )
-from services.course_library import QAPair
 from services.product_params import COURSE_BUILDER
 from tests.course_builder import samples as s
 from tests.course_builder.fake_ai import Script
@@ -30,9 +27,6 @@ CALL = ai_steps.Call(course_id=uuid.uuid4(), user_id=uuid.uuid4(), retries=2)
 RANGES = COURSE_BUILDER.volume_point_ranges
 MEDIUM = RANGES["medium"]
 LIN = s.samples()["questionnaires"]["lin"]
-LIN_LINES = settings.settings_lines(
-    "medium", settings.plan_from_choice(ScheduleChoice(weekdays=[0, 1, 2, 3, 4], period="1m")), RANGES
-)
 VOLUME_LINE = settings.volume_line("medium", RANGES)
 NEED = LIN["need_text"]
 
@@ -44,39 +38,6 @@ def draw(which: str) -> DrawOutput:
 @pytest.fixture
 def script(monkeypatch: pytest.MonkeyPatch) -> Script:
     return Script(monkeypatch)
-
-
-async def test_intake_sends_the_words_and_settings_and_redoes_a_missing_slot(script: Script) -> None:
-    incomplete = s.intake_output("lin")
-    incomplete.questions = [q for q in incomplete.questions if q.slot != "起点"]
-    script.answer(AIUseCase.COURSE_INTAKE, incomplete, s.intake_output("lin"))
-
-    out = await ai_steps.intake(CALL, original=LIN["words"], settings_text=LIN_LINES)
-
-    assert out == s.intake_output("lin")
-    assert script.requests(AIUseCase.COURSE_INTAKE) == 2
-    prompt = script.prompt(AIUseCase.COURSE_INTAKE)
-    assert json.dumps(LIN["words"], ensure_ascii=False) in prompt
-    assert LIN_LINES in prompt
-    assert "6 个固定槽位" in script.instructions(AIUseCase.COURSE_INTAKE)
-    retry = script.retry_texts(AIUseCase.COURSE_INTAKE, 1)
-    assert len(retry) == 1 and "固定槽位「起点」没有着落" in retry[0]
-    assert script.ledger[-1]["course_id"] == str(CALL.course_id)
-    assert script.ledger[-1]["use_case"] == "course_intake"
-
-
-async def test_followup_reads_every_pair_so_far_and_checks_the_count(script: Script) -> None:
-    script.answer(AIUseCase.COURSE_FOLLOWUP, FollowupOutput(questions=[]), s.followup_output("lin"))
-    pairs = [QAPair(question=r["question"], answer=r["answer"]) for r in LIN["rows"] if r["step"] != "④ 第二轮"]
-
-    out = await ai_steps.followup(
-        CALL, original=LIN["words"], pairs=pairs, settings_text=LIN_LINES, count_range=(1, 4)
-    )
-
-    assert out == s.followup_output("lin")
-    assert texts.need_text(LIN["words"], pairs) in script.prompt(AIUseCase.COURSE_FOLLOWUP)
-    assert "写 1 到 4 道题" in script.instructions(AIUseCase.COURSE_FOLLOWUP)
-    assert "第二轮的题有 0 道，不在 1 到 4 道之间" in script.retry_texts(AIUseCase.COURSE_FOLLOWUP, 1)[0]
 
 
 async def test_draw_map_redraws_until_the_structure_check_passes(
@@ -185,8 +146,8 @@ async def test_exhausted_redos_fail_the_step_with_the_last_problems(script: Scri
 
 
 async def test_provider_error_fails_the_step_with_its_code(script: Script) -> None:
-    script.answer(AIUseCase.COURSE_INTAKE, ModelHTTPError(status_code=400, model_name="m", body="bad"))
+    script.answer(AIUseCase.COURSE_MAP_DRAW, ModelHTTPError(status_code=400, model_name="m", body="bad"))
     with pytest.raises(AIStepFailed) as caught:
-        await ai_steps.intake(CALL, original="想学", settings_text=LIN_LINES)
+        await ai_steps.draw_map(CALL, need=NEED, volume_line=VOLUME_LINE, point_range=MEDIUM)
     assert caught.value.code == "ai_provider_error"
     assert caught.value.problems == []

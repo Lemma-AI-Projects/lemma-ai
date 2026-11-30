@@ -198,24 +198,25 @@ def test_default_routes_cover_every_course_use_case_and_keep_text_chat(monkeypat
             ("aihubmix", "gemini-3.1-flash-lite", 30),
             ("openrouter", "google/gemini-2.5-flash", 30),
         ]
-        course = [use_case for use_case in AIUseCase if use_case.value.startswith("course_")]
-        assert {
-            tuple((r.platform, r.model) for r in routes_for(use_case)) for use_case in course
-        } == {
-            (
-                ("aihubmix", "deepseek-v4.1-flash-1017"),
-                ("openrouter", "deepseek/deepseek-v4.1-flash-1017"),
-            )
+        assert [(r.platform, r.model, r.timeout_s) for r in routes_for(AIUseCase.COURSE_CHAT)] == [
+            ("aihubmix", "deepseek-v4.1-flash-1017", 60),
+            ("openrouter", "deepseek/deepseek-v4.1-flash-1017", 60),
+        ]
+        # The four 建课 calls: AiHubMix only, with room for long structured answers.
+        build = {
+            AIUseCase.COURSE_MAP_DRAW: 180,
+            AIUseCase.COURSE_MAP_REDRAW: 120,
+            AIUseCase.COURSE_MAP_RULING: 120,
+            AIUseCase.COURSE_SYLLABUS: 180,
         }
-        timeouts = {use_case: routes_for(use_case)[0].timeout_s for use_case in course}
-        assert timeouts == {
-            AIUseCase.COURSE_INTAKE: 30,
-            AIUseCase.COURSE_FOLLOWUP: 30,
-            AIUseCase.COURSE_MAP_DRAW: 60,
-            AIUseCase.COURSE_MAP_REDRAW: 60,
-            AIUseCase.COURSE_MAP_RULING: 30,
-            AIUseCase.COURSE_SYLLABUS: 60,
+        assert {use_case for use_case in AIUseCase if use_case.value.startswith("course_")} == {
+            AIUseCase.COURSE_CHAT,
+            *build,
         }
+        for use_case, timeout in build.items():
+            assert [(r.platform, r.model, r.timeout_s) for r in routes_for(use_case)] == [
+                ("aihubmix", "deepseek-v4.1-flash-1017", timeout)
+            ]
     finally:
         get_routes.cache_clear()
 
@@ -230,6 +231,6 @@ def test_env_override_replaces_only_the_named_use_case(monkeypatch):
     get_routes.cache_clear()
     try:
         assert [(r.model, r.timeout_s) for r in routes_for(AIUseCase.TEXT_CHAT)] == [("x/y", 12)]
-        assert routes_for(AIUseCase.COURSE_SYLLABUS)[0].timeout_s == 60
+        assert routes_for(AIUseCase.COURSE_SYLLABUS)[0].timeout_s == 180
     finally:
         get_routes.cache_clear()

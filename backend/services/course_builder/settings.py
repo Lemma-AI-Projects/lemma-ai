@@ -78,6 +78,6 @@ def plan_line(plan: PlanInput | None) -> str:
 def settings_lines(
     volume: Volume, plan: PlanInput | None, point_ranges: Mapping[str, tuple[int, int]]
 ) -> str:
-    """The two lines for the questionnaire AI; the map and syllabus AI read
+    """The two lines the course chat reads; the map and syllabus AI read
     only volume_line."""
     return f"{volume_line(volume, point_ranges)}\n排期：{plan_line(plan)}"

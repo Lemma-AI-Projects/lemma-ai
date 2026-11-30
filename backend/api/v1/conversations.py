@@ -12,7 +12,7 @@ from schemas.conversation import (
     ConversationOut,
     ConversationUpdateIn,
 )
-from services import conversation_service, project_service
+from services import conversation_service, project_service, questionnaire_service
 
 router = APIRouter(prefix="/conversations", tags=["conversations"])
 
@@ -58,11 +58,26 @@ async def list_messages(
     conversation_id: uuid.UUID,
     current_user: CurrentUser = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
-) -> list:
+) -> list[ConversationMessageOut]:
     conversation = await _owned_or_404(db, current_user, conversation_id)
-    return await conversation_service.list_messages(
+    rows = await conversation_service.list_messages(
         db, conversation_id=conversation.id
     )
+    # Questionnaire cards carry their status, derived from the whole chain.
+    tools = questionnaire_service.annotate([row.tool_json for row in rows])
+    return [
+        ConversationMessageOut.model_validate(
+            {
+                "id": row.id,
+                "role": row.role,
+                "content_text": row.content_text,
+                "reasoning_text": row.reasoning_text,
+                "tool_json": tool,
+                "created_at": row.created_at,
+            }
+        )
+        for row, tool in zip(rows, tools, strict=True)
+    ]
 
 
 @router.patch("/{conversation_id}", response_model=ConversationOut)

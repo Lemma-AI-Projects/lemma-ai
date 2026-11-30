@@ -6,15 +6,10 @@ from functools import cache
 from pathlib import Path
 from typing import Any
 
-from services.course_builder import texts
+from services.course_builder import AnsweredQuestion, StatedPair, texts
 from services.course_builder.types import (
     ChapterOutput,
     DrawOutput,
-    FollowupOutput,
-    FollowupQuestion,
-    IntakeOutput,
-    IntakePair,
-    IntakeQuestion,
     LessonOutput,
     MapEdge,
     RedrawOutput,
@@ -37,48 +32,35 @@ def rows(who: str, step: str) -> list[dict[str, Any]]:
     return [r for r in samples()["questionnaires"][who]["rows"] if r["step"] == step]
 
 
-def intake_output(who: str) -> IntakeOutput:
-    """What the intake AI would have handed back for the doc's sample."""
-    return IntakeOutput(
-        pairs=[
-            IntakePair(question=r["question"], answer=r["answer"], slot=r["slot"] or None)
-            for r in rows(who, "① AI 写")
-        ],
-        questions=[
-            IntakeQuestion(question=r["question"], options=r["options"], slot=r["slot"])
-            for r in rows(who, "② 第一轮")
-        ],
-    )
+def written(who: str) -> list[StatedPair]:
+    """The pairs the doc's AI wrote from the user's words, as the course
+    chat hands them over (start_course_generation's written)."""
+    return [
+        StatedPair(question=r["question"], answer=r["answer"], slot=r["slot"] or None)
+        for r in rows(who, "① AI 写")
+    ]
 
 
-def followup_output(who: str) -> FollowupOutput:
-    return FollowupOutput(
-        questions=[
-            FollowupQuestion(question=r["question"], options=r["options"])
-            for r in rows(who, "④ 第二轮")
-        ]
-    )
+def questionnaire(who: str, step: str) -> list[dict[str, Any]]:
+    """One of the doc's two rounds as questionnaire questions (the
+    ask_questionnaire payload's shape)."""
+    return [
+        {"title": r["question"], "options": r["options"], **({"slot": r["slot"]} if r["slot"] else {})}
+        for r in rows(who, step)
+    ]
 
 
-def intake_without(slot: str) -> IntakeOutput:
-    """Xiao Lin's intake with one slot's question dropped (check one fails)."""
-    intake = intake_output("lin")
-    intake.questions = [q for q in intake.questions if q.slot != slot]
-    return intake
+def answers(who: str, step: str) -> list[str]:
+    """The doc user's answer to each question of one round, in order."""
+    return [r["answer"] for r in rows(who, step)]
 
 
-def all_slots_written() -> IntakeOutput:
-    """Every fixed slot written as a pair: round 1 has no question."""
-    intake = intake_output("lin")
-    return IntakeOutput(
-        pairs=[
-            *intake.pairs,
-            IntakePair(question="学到什么程度", answer="会做课本上的常规题", slot="深度"),
-            IntakePair(question="现在会多少", answer="初中物理还记得", slot="起点"),
-            IntakePair(question="讲解风格", answer="多举生活里的例子", slot="讲解风格"),
-        ],
-        questions=[],
-    )
+def answered(who: str) -> list[AnsweredQuestion]:
+    """Both of the doc's rounds, answered as the doc's user did."""
+    return [
+        AnsweredQuestion(title=r["question"], answers=[r["answer"]], slot=r["slot"] or None)
+        for r in [*rows(who, "② 第一轮"), *rows(who, "④ 第二轮")]
+    ]
 
 
 def draw_output(which: str) -> DrawOutput:

@@ -1,4 +1,9 @@
-"""API contract for the course builder (rules 第十章). Wire format is camelCase."""
+"""API contract for the course builder (rules 第十章). Wire format is camelCase.
+
+A course is no longer started here: a 课程生成模式 conversation starts with
+POST /api/v1/chat carrying `courseBuild` (CourseBuildIn), and the course is
+created when the conversation hands over (services/course_conversation_service.py).
+"""
 
 import uuid
 from datetime import date, datetime
@@ -38,22 +43,13 @@ class ScheduleIn(_Wire):
         return value
 
 
-class StartCourseIn(_Wire):
-    text: str = Field(min_length=1, max_length=2000)  # 原话, stored as received
+class CourseBuildIn(_Wire):
+    """POST /api/v1/chat `courseBuild`: the course settings picked on the home
+    page; the conversation they start is in 课程生成模式. The first message
+    is the 原话 (at most 2000 characters)."""
+
     volume: Literal["light", "medium", "deep"] = "medium"
     schedule: ScheduleIn | None = None
-    # Same requestId -> same course (a double click creates one course).
-    request_id: str | None = Field(default=None, max_length=100)
-
-
-class AnswerIn(_Wire):
-    question_id: str = Field(max_length=20)
-    answer: str = Field(max_length=500)  # an option's text, or the user's own words
-
-
-class AnswersIn(_Wire):
-    answers: list[AnswerIn] = Field(max_length=20)
-    submit: bool = False
 
 
 # ---------- responses ----------
@@ -64,41 +60,21 @@ class BuildErrorOut(_Wire):
     problems: list[str]
 
 
-class QuestionOut(_Wire):
-    id: str
-    question: str
-    options: list[str]  # never includes 自己写 (the page adds it)
-    answer: str | None
-
-
-class QuestionnaireOut(_Wire):
-    round: int
-    questions: list[QuestionOut]
-
-
 class BuildOut(_Wire):
     """建课状态. Poll every ~2 s while status is running."""
 
     course_id: uuid.UUID
-    step: Literal[
-        "intake",
-        "answer_round1",
-        "followup",
-        "answer_round2",
-        "draw_map",
-        "cross_check_map",
-        "arrange_syllabus",
-        "review",
-        "done",
-    ]
+    # The 课程生成模式 conversation the course was handed over from (null
+    # for courses built before conversations, or once it is deleted).
+    conversation_id: uuid.UUID | None
+    step: Literal["draw_map", "cross_check_map", "arrange_syllabus", "review", "done"]
     status: Literal["running", "waiting_user", "failed", "done"]
     error: BuildErrorOut | None
-    questionnaire: QuestionnaireOut | None  # only on the two answering steps
     updated_at: datetime
 
 
 class SchedulePlanOut(_Wire):
-    """The plan in the same shape as POST /courses' schedule."""
+    """The plan in the same shape as courseBuild's schedule."""
 
     weekdays: list[int]
     period: Literal["none", "2w", "1m", "date"]

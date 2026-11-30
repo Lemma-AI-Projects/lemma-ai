@@ -1,0 +1,1 @@
+这次交接没有成功，课程还没开始生成。还差这几项没有着落：$missing。用户说过的，补进 written 再调用 start_course_generation；没说过的，用 ask_questionnaire 发问卷问。不要猜，不要替用户填。

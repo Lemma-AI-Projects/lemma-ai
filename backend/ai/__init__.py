@@ -21,18 +21,23 @@ from ai.errors import (
     UnsupportedCapabilityError,
 )
 from ai.model_factory import init_http_client, shutdown_http_client
-from ai.prompts.registry import render_user_prompt
+from ai.prompts.registry import render_template, render_user_prompt
 from ai.skills import validate_skills
 from ai.streaming import encode_chunk
 from ai.tools import (
+    ASK_QUESTIONNAIRE,
     LOAD_SKILL,
+    READ_COURSE_OUTLINE,
     READ_CURRENT_GRAPH,
     RENDER_DESMOS_3D_GRAPH,
     RENDER_DESMOS_GRAPH,
+    START_COURSE_GENERATION,
     ToolBinding,
     ToolCall,
     ToolResult,
     ToolSpec,
+    questionnaire_tool_spec,
+    start_course_generation_spec,
     tool_spec,
 )
 from ai.types import (
@@ -60,10 +65,13 @@ async def shutdown_ai_runtime() -> None:
 
 
 __all__ = [
+    "ASK_QUESTIONNAIRE",
     "LOAD_SKILL",
+    "READ_COURSE_OUTLINE",
     "READ_CURRENT_GRAPH",
     "RENDER_DESMOS_3D_GRAPH",
     "RENDER_DESMOS_GRAPH",
+    "START_COURSE_GENERATION",
     "AIChunk",
     "AIClient",
     "AIConfigError",
@@ -87,7 +95,10 @@ __all__ = [
     "ai_client",
     "encode_chunk",
     "init_ai_runtime",
+    "questionnaire_tool_spec",
+    "render_template",
     "render_user_prompt",
     "shutdown_ai_runtime",
+    "start_course_generation_spec",
     "tool_spec",
 ]

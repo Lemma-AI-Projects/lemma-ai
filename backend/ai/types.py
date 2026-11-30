@@ -16,9 +16,10 @@ T = TypeVar("T")
 class AIUseCase(StrEnum):
     TEXT_CHAT = "text_chat"
     VISION_CHAT = "vision_chat"
+    # 课程生成模式的对话: a chat turn with the course SOP on top of the chat
+    # prompt (ai/prompts/registry.py) and the course tools bound.
+    COURSE_CHAT = "course_chat"
     # 建课流程 (services/course_builder): one use case per AI call of the flow.
-    COURSE_INTAKE = "course_intake"
-    COURSE_FOLLOWUP = "course_followup"
     COURSE_MAP_DRAW = "course_map_draw"
     COURSE_MAP_REDRAW = "course_map_redraw"
     COURSE_MAP_RULING = "course_map_ruling"
@@ -102,6 +103,10 @@ class AIChunk(BaseModel):
     # e.g. {"type": "desmos_graph", "graphId": "<uuid>"}. Lemma-owned, not
     # framework-shaped; the frontend renders the matching tool block.
     tool: dict[str, Any] | None = None
+    # tool, internal-only (never on the wire): set when the card stands on its
+    # own — the sentence the service uses as the assistant's text when the
+    # turn has none (ToolResult.fallback_text).
+    fallback_text: str | None = None
 
 
 class ModelRoute(BaseModel):

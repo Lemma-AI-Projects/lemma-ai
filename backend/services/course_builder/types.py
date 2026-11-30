@@ -46,67 +46,79 @@ class ScheduleChoice(BaseModel):
         return value
 
 
-class StartCourse(BaseModel):
-    """新建课程并开始建课."""
+class CourseSettings(BaseModel):
+    """课程设置 as the home page sent them with the first message of a
+    课程生成模式 conversation (ai_conversations.course_settings_json)."""
 
-    text: str  # 原话, stored as received
     volume: Volume = "medium"
     schedule: ScheduleChoice | None = None
-    request_id: str | None = None
 
 
-class AnswerInput(BaseModel):
-    question_id: str
-    answer: str
+# ---------- what the AI hands back (text stripped) ----------
+
+Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+# Map and syllabus names may come back empty: the course library's check
+# reports that as a problem sentence, which tells the model more than a
+# schema error does.
+Name = Annotated[str, StringConstraints(strip_whitespace=True)]
+Slot = Literal["主题", "范围", "目的", "深度", "起点", "讲解风格"]
+
+
+# ---------- what the course chat hands over ----------
+
+
+class StatedPair(BaseModel):
+    """A pair the course chat wrote from the user's own words
+    (start_course_generation's `written`); no slot for things the six fixed
+    slots don't cover."""
+
+    question: Text
+    answer: Text
+    slot: Slot | None = None
+
+
+class AnsweredQuestion(BaseModel):
+    """A questionnaire question the user submitted, with what was recorded
+    (empty when left unanswered)."""
+
+    title: str
+    answers: list[str]
+    slot: Slot | None = None
+
+
+class HandOver(BaseModel):
+    """交接: what the course chat hands over once the requirements are clear."""
+
+    conversation_id: uuid.UUID
+    original_request: str  # 原话: the conversation's first message, verbatim
+    settings: CourseSettings
+    written: list[StatedPair]
+    answered: list[AnsweredQuestion]
+
+
+@dataclass(frozen=True)
+class HandOverResult:
+    """started: this hand-over created the course and its first run; False
+    when the conversation's course already existed (handed over before)."""
+
+    course_id: uuid.UUID
+    started: bool
 
 
 # ---------- what the builder keeps while building (course_builds.work_json) ----------
 
 
-class WrittenPair(BaseModel):
-    """A pair the intake AI wrote from the user's own words. `slot` is the
-    temporary mark check one uses; it never reaches the course library."""
-
-    question: str
-    answer: str
-    slot: str | None = None
-
-
-class Question(BaseModel):
-    """A question for the user. Options never include 自己写 (the page adds it)."""
-
-    id: str
-    question: str
-    options: list[str]
-    slot: str | None = None  # round 1 only
-    answer: str | None = None
-
-
-class Questionnaire(BaseModel):
-    """问卷过程: written pairs and round 1 come from intake; round 2 is None
-    until the follow-up AI has written it."""
-
-    written: list[WrittenPair]
-    round1: list[Question]
-    round1_submitted: bool = False
-    round2: list[Question] | None = None
-
-
 class Work(BaseModel):
     """Intermediate data the course library does not keep. Each key is
-    cleared in the transaction that hands its content to the library."""
+    cleared in the transaction that hands its content to the library.
+    Keys from retired steps (the old questionnaire) are ignored on read."""
 
-    questionnaire: Questionnaire | None = None
     map_draft: KnowledgeMapInput | None = None  # 图一, passed the structure check
 
 
 # ---------- derived state ----------
 
 BuildStep = Literal[
-    "intake",
-    "answer_round1",
-    "followup",
-    "answer_round2",
     "draw_map",
     "cross_check_map",
     "arrange_syllabus",
@@ -121,13 +133,9 @@ RunStatus = Literal["idle", "running", "failed"]
 class Facts:
     """What the current step is computed from."""
 
-    has_qa_pairs: bool
     has_map: bool
     has_syllabus: bool
     confirmed: bool
-    round1_written: bool
-    round1_submitted: bool
-    round2_written: bool
     has_map_draft: bool
 
 
@@ -148,26 +156,14 @@ class BuildError(BaseModel):
     problems: list[str]
 
 
-class QuestionView(BaseModel):
-    id: str
-    question: str
-    options: list[str]
-    answer: str | None
-
-
-class QuestionnaireView(BaseModel):
-    round: int
-    questions: list[QuestionView]
-
-
 class BuildView(BaseModel):
     """建课状态."""
 
     course_id: uuid.UUID
+    conversation_id: uuid.UUID | None  # the conversation it was handed over from
     step: BuildStep
     status: BuildStatus
     error: BuildError | None
-    questionnaire: QuestionnaireView | None  # only on the two answering steps
     updated_at: datetime
 
 
@@ -181,45 +177,7 @@ class ScheduleView(BaseModel):
     lessons: list[LessonDate]  # finished ones included; empty until placed
 
 
-# ---------- what the AI hands back (text stripped) ----------
-
-Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
-# Map and syllabus names may come back empty: the course library's check
-# reports that as a problem sentence, which tells the model more than a
-# schema error does.
-Name = Annotated[str, StringConstraints(strip_whitespace=True)]
-Slot = Literal["主题", "范围", "目的", "深度", "起点", "讲解风格"]
-
-
-class IntakePair(BaseModel):
-    question: Text
-    answer: Text
-    slot: Slot | None = None
-
-
-class IntakeQuestion(BaseModel):
-    question: Text
-    options: list[Text] = Field(min_length=2)
-    slot: Slot
-
-
-class IntakeOutput(BaseModel):
-    """问卷 ①: pairs written from the user's words, round 1 questions."""
-
-    pairs: list[IntakePair]
-    questions: list[IntakeQuestion] = Field(max_length=6)
-
-
-class FollowupQuestion(BaseModel):
-    question: Text
-    options: list[Text] = Field(min_length=2)
-
-
-class FollowupOutput(BaseModel):
-    """问卷 ③: round 2 questions. The count is check two, not the schema, so
-    a wrong count goes back to the model as a problem sentence."""
-
-    questions: list[FollowupQuestion]
+# ---------- the AI's answers ----------
 
 
 class MapEdge(BaseModel):

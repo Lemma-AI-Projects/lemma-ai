@@ -45,8 +45,11 @@ def _build_structured_agent(output_type: type[Any]) -> Agent[LemmaDeps, Any]:
 
 text_chat_agent = _build_agent()
 
+# The course chat differs only in its system prompt (deps) and tools (per
+# run), so it shares the chat agent.
 _AGENTS: dict[AIUseCase, Agent[LemmaDeps, str]] = {
     AIUseCase.TEXT_CHAT: text_chat_agent,
+    AIUseCase.COURSE_CHAT: text_chat_agent,
 }
 
 # The output type is set per run (generate passes the caller's model, or a
@@ -54,8 +57,6 @@ _AGENTS: dict[AIUseCase, Agent[LemmaDeps, str]] = {
 _STRUCTURED_AGENTS: dict[AIUseCase, Agent[LemmaDeps, Any]] = {
     use_case: _build_structured_agent(str)
     for use_case in (
-        AIUseCase.COURSE_INTAKE,
-        AIUseCase.COURSE_FOLLOWUP,
         AIUseCase.COURSE_MAP_DRAW,
         AIUseCase.COURSE_MAP_REDRAW,
         AIUseCase.COURSE_MAP_RULING,

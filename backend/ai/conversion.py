@@ -4,6 +4,7 @@ Stateless thin functions; nothing here talks to the network or the database.
 """
 
 from collections.abc import Callable
+from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
@@ -240,25 +241,40 @@ def response_cost_usd(messages: list[ModelMessage]) -> Decimal | None:
     return None
 
 
+@dataclass
+class ToolLoopState:
+    """What the tool handlers of one run hand to the client besides their
+    responses to the model."""
+
+    # (card, fallback_text) in the order the tools produced them; the client
+    # pops them and relays each as AIChunk(kind="tool").
+    cards: list[tuple[dict[str, Any], str | None]] = field(default_factory=list)
+    # A tool asked for the turn to end after the current batch of calls.
+    end_turn: bool = False
+    # A card that stands on its own was produced (ToolResult.fallback_text).
+    standalone_card: bool = False
+
+
 def to_pydantic_toolset(
-    bindings: list[ToolBinding], card_sink: list[dict[str, Any]]
+    bindings: list[ToolBinding], state: ToolLoopState
 ) -> FunctionToolset:
     """ToolBindings -> a per-run FunctionToolset (pydantic-ai channel dispatch).
 
     Each wrapped function drains its handler and returns `response` to the
     framework (which feeds it back to the model); a `card` payload is pushed
-    into `card_sink` for the client to relay as AIChunk(kind="tool").
+    into `state.cards` for the client to relay as AIChunk(kind="tool"), and
+    `end_turn` / `fallback_text` are noted on `state`.
 
     Tool.from_schema skips framework-side argument validation — args reach the
     handler as-is (Pydantic in the service is the verdict).
     """
     return FunctionToolset(
-        tools=[_binding_to_pydantic_tool(binding, card_sink) for binding in bindings]
+        tools=[_binding_to_pydantic_tool(binding, state) for binding in bindings]
     )
 
 
 def _binding_to_pydantic_tool(
-    binding: ToolBinding, card_sink: list[dict[str, Any]]
+    binding: ToolBinding, state: ToolLoopState
 ) -> PydanticTool:
     spec = binding.spec
     handler = binding.handler
@@ -271,7 +287,11 @@ def _binding_to_pydantic_tool(
         if result is None:
             return {"status": "error"}
         if result.card is not None:
-            card_sink.append(result.card)
+            state.cards.append((result.card, result.fallback_text))
+            if result.fallback_text is not None:
+                state.standalone_card = True
+        if result.end_turn:
+            state.end_turn = True
         return result.response
 
     return PydanticTool.from_schema(

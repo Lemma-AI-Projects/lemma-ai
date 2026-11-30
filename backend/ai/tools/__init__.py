@@ -5,10 +5,15 @@ loop lives in the AIClient facade; framework translation in ai/conversion.py.
 """
 
 from ai.tools.declarations import (
+    ASK_QUESTIONNAIRE,
     LOAD_SKILL,
+    READ_COURSE_OUTLINE,
     READ_CURRENT_GRAPH,
     RENDER_DESMOS_3D_GRAPH,
     RENDER_DESMOS_GRAPH,
+    START_COURSE_GENERATION,
+    questionnaire_tool_spec,
+    start_course_generation_spec,
     tool_spec,
 )
 from ai.tools.types import (
@@ -20,14 +25,19 @@ from ai.tools.types import (
 )
 
 __all__ = [
+    "ASK_QUESTIONNAIRE",
     "LOAD_SKILL",
+    "READ_COURSE_OUTLINE",
     "READ_CURRENT_GRAPH",
     "RENDER_DESMOS_3D_GRAPH",
     "RENDER_DESMOS_GRAPH",
+    "START_COURSE_GENERATION",
     "ToolBinding",
     "ToolCall",
     "ToolHandler",
     "ToolResult",
     "ToolSpec",
+    "questionnaire_tool_spec",
+    "start_course_generation_spec",
     "tool_spec",
 ]

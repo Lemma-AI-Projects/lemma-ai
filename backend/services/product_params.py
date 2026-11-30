@@ -42,8 +42,6 @@ class CourseBuilderParams:
     )
     # 每个单元最多几节课.
     max_lessons_per_unit: int = 5
-    # 第二轮的题数, inclusive.
-    round2_question_range: tuple[int, int] = (1, 4)
     # 检查不过（或读不出来）时交回 AI 重做的次数.
     check_retries: int = 2
 

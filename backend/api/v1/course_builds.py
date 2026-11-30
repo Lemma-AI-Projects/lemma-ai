@@ -1,28 +1,23 @@
-"""Course builder endpoints (建课): start a course, poll its build, answer
-the questionnaire, retry, confirm (which places it into the schedule), and
-the course's schedule.
+"""Course builder endpoints (建课): list courses, poll a build, retry,
+confirm (which places it into the schedule), and the course's schedule.
 
-AI steps run in Celery: starting, submitting a round and retrying answer 202
-and the page polls GET /courses/{courseId}/build (every ~2 s while running).
-Not yours, not there and deleted all answer 404 course_not_found. "Today"
-is the user's local date, computed here.
+A course is started by a 课程生成模式 conversation (POST /api/v1/chat with
+`courseBuild`), which hands over once the requirements are clear. AI steps
+run in Celery: retrying answers 202 and the page polls
+GET /courses/{courseId}/build (every ~2 s while running). Not yours, not
+there and deleted all answer 404 course_not_found. "Today" is the user's
+local date, computed here.
 """
 
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Response, status
+from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.database import get_db
 from core.errors import BusinessError
 from core.security import CurrentUser, get_current_user
-from schemas.course_build import (
-    AnswersIn,
-    BuildOut,
-    CourseScheduleOut,
-    CourseSummaryOut,
-    StartCourseIn,
-)
+from schemas.course_build import BuildOut, CourseScheduleOut, CourseSummaryOut
 from services import course_builder, course_library
 from services.user_service import local_today
 
@@ -30,7 +25,8 @@ router = APIRouter(prefix="/courses", tags=["course-builds"])
 
 
 def get_launch() -> course_builder.Launch:
-    """The Celery enqueue, as a dependency so a test can run builds inline."""
+    """The Celery enqueue, as a dependency so a test can run builds inline
+    (also used by POST /chat, whose course chat hands over)."""
     # Lazy import: tasks import services.
     from tasks.course_build import launch
 
@@ -43,33 +39,6 @@ def _http(error: BusinessError) -> HTTPException:
 
 def _out(view: course_builder.BuildView) -> BuildOut:
     return BuildOut.model_validate(view.model_dump())
-
-
-@router.post("", response_model=BuildOut, status_code=status.HTTP_202_ACCEPTED)
-async def start_course(
-    payload: StartCourseIn,
-    current_user: CurrentUser = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
-    launch: course_builder.Launch = Depends(get_launch),
-) -> BuildOut:
-    request = course_builder.StartCourse(
-        text=payload.text,
-        volume=payload.volume,
-        schedule=(
-            course_builder.ScheduleChoice.model_validate(payload.schedule.model_dump())
-            if payload.schedule is not None
-            else None
-        ),
-        request_id=payload.request_id,
-    )
-    today = await local_today(db, user_id=current_user.id)
-    try:
-        view = await course_builder.start_course(
-            db, user_id=current_user.id, request=request, today=today, launch=launch
-        )
-    except BusinessError as error:
-        raise _http(error) from error
-    return _out(view)
 
 
 @router.get("", response_model=list[CourseSummaryOut])
@@ -91,36 +60,6 @@ async def get_build(
         view = await course_builder.get_build(db, user_id=current_user.id, course_id=course_id)
     except BusinessError as error:
         raise _http(error) from error
-    return _out(view)
-
-
-@router.put("/{course_id}/build/questionnaire/rounds/{round_number}/answers", response_model=BuildOut)
-async def save_answers(
-    course_id: uuid.UUID,
-    payload: AnswersIn,
-    response: Response,
-    round_number: int = Path(ge=1, le=2),
-    current_user: CurrentUser = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
-    launch: course_builder.Launch = Depends(get_launch),
-) -> BuildOut:
-    """Save (200) or submit (202: the next AI step has started) one round."""
-    try:
-        view = await course_builder.save_answers(
-            db,
-            user_id=current_user.id,
-            course_id=course_id,
-            round_number=round_number,
-            answers=[
-                course_builder.AnswerInput(question_id=a.question_id, answer=a.answer)
-                for a in payload.answers
-            ],
-            submit=payload.submit,
-            launch=launch,
-        )
-    except BusinessError as error:
-        raise _http(error) from error
-    response.status_code = status.HTTP_202_ACCEPTED if payload.submit else status.HTTP_200_OK
     return _out(view)
 
 

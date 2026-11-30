@@ -3,15 +3,25 @@
 Expected values come from the doc's own code (run by node, see
 scripts/export_handoff_samples.py). Where the builder deliberately differs —
 the order of map problems (course library first, then the builder's own) and
-the wording of library findings — the test says so.
+the wording of library findings — the test says so. The doc's questionnaire
+now happens in the course chat; its samples are checked in
+test_requirements.py (the six slots and the qa pairs handed over).
 """
 
 from datetime import date
 
 import pytest
 
-from services.course_builder import cross_check, map_checks, questionnaire, settings, syllabus_checks, texts
-from services.course_builder.types import AnswerInput, RulingAnswer, ScheduleChoice
+from services.course_builder import (
+    CourseSettings,
+    cross_check,
+    map_checks,
+    settings,
+    settings_text,
+    syllabus_checks,
+    texts,
+)
+from services.course_builder.types import RulingAnswer, ScheduleChoice
 from services.course_scheduling import PlanInput
 from services.product_params import COURSE_BUILDER
 from tests.course_builder import samples as s
@@ -26,10 +36,8 @@ MEDIUM = RANGES["medium"]
 def test_provisional_numbers_match_the_doc() -> None:
     doc = s.samples()
     assert {k: tuple(v) for k, v in doc["volume_points"].items()} == dict(RANGES)
-    assert tuple(doc["round2_range"]) == COURSE_BUILDER.round2_question_range
     assert doc["retries"] == COURSE_BUILDER.check_retries
     assert doc["max_lessons_per_unit"] == COURSE_BUILDER.max_lessons_per_unit
-    assert tuple(doc["slots"]) == questionnaire.SLOTS
 
 
 # ---------- settings ----------
@@ -42,6 +50,8 @@ def test_settings_lines(who: str) -> None:
     plan = settings.plan_from_choice(choice)
     assert settings.settings_lines(sample["volume"], plan, RANGES) == sample["lines"]
     assert settings.volume_line(sample["volume"], RANGES) == sample["volume_line"]
+    # What the course chat reads, from the settings the home page sent.
+    assert settings_text(CourseSettings(volume=sample["volume"], schedule=choice)) == sample["lines"]
 
 
 def test_lin_plan_and_zhou_no_plan() -> None:
@@ -50,74 +60,6 @@ def test_lin_plan_and_zhou_no_plan() -> None:
     assert (lin.study_weekdays, lin.period, lin.deadline) == ([0, 1, 2, 3, 4], "one_month", None)
     assert settings.plan_from_choice(ScheduleChoice(weekdays=[], period="none")) is None
     assert settings.plan_from_choice(None) is None
-
-
-# ---------- questionnaire ----------
-
-
-@pytest.mark.parametrize(("who", "round1", "round2", "pairs"), [("lin", 3, 1, 8), ("zhou", 3, 2, 9)])
-def test_questionnaire_samples(who: str, round1: int, round2: int, pairs: int) -> None:
-    doc = s.samples()["questionnaires"][who]
-    intake = s.intake_output(who)
-    assert questionnaire.missing_slots(intake) == doc["slots_missing"] == []
-    assert questionnaire.intake_problems(intake) == []
-
-    q = questionnaire.from_intake(intake)
-    assert len(q.round1) == doc["round1_count"] == round1
-    assert not q.round1_submitted
-    answers = [
-        AnswerInput(question_id=f"r1-{i}", answer=r["answer"])
-        for i, r in enumerate(s.rows(who, "② 第一轮"), start=1)
-    ]
-    q = questionnaire.with_answers(q, 1, answers)
-    assert questionnaire.unanswered(q, 1) == []
-
-    followup = s.followup_output(who)
-    assert questionnaire.followup_problems(followup, COURSE_BUILDER.round2_question_range) == []
-    q = questionnaire.with_round2(q, followup)
-    assert len(q.round2 or []) == doc["round2_count"] == round2
-    answers = [
-        AnswerInput(question_id=f"r2-{i}", answer=r["answer"])
-        for i, r in enumerate(s.rows(who, "④ 第二轮"), start=1)
-    ]
-    q = questionnaire.with_answers(q, 2, answers)
-
-    handed = questionnaire.qa_pairs(q)
-    assert len(handed) == doc["qa_count"] == pairs
-    assert texts.need_text(doc["words"], handed) == doc["need_text"]
-
-
-def test_check_one_names_the_missing_slot() -> None:
-    intake = s.intake_output("lin")
-    intake.questions = [q for q in intake.questions if q.slot != "深度"]
-    assert questionnaire.intake_problems(intake) == [
-        "固定槽位「深度」没有着落：既没有写成问答对，也没有出题"
-    ]
-
-
-@pytest.mark.parametrize(("count", "ok"), [(0, False), (1, True), (4, True), (5, False)])
-def test_check_two_counts_round2_questions(count: int, ok: bool) -> None:
-    followup = s.followup_output("zhou")
-    followup.questions = [followup.questions[0]] * count
-    problems = questionnaire.followup_problems(followup, (1, 4))
-    assert problems == ([] if ok else [f"第二轮的题有 {count} 道，不在 1 到 4 道之间"])
-
-
-def test_round1_with_no_question_counts_as_submitted() -> None:
-    intake = s.intake_output("lin")
-    intake.questions = []
-    q = questionnaire.from_intake(intake)
-    assert q.round1_submitted and q.round1 == []
-
-
-def test_own_answer_is_kept_whole_and_blank_clears() -> None:
-    q = questionnaire.from_intake(s.intake_output("zhou"))
-    own = s.rows("zhou", "② 第一轮")[1]["answer"]
-    q = questionnaire.with_answers(q, 1, [AnswerInput(question_id="r1-2", answer=f"  {own} ")])
-    assert q.round1[1].answer == own
-    q = questionnaire.with_answers(q, 1, [AnswerInput(question_id="r1-2", answer="  ")])
-    assert q.round1[1].answer is None
-    assert questionnaire.unknown_questions(q, 1, [AnswerInput(question_id="r2-1", answer="x")]) == ["r2-1"]
 
 
 # ---------- knowledge map ----------
