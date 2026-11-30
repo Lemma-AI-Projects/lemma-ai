@@ -3,13 +3,19 @@ import { CourseVolumeExamplesMenu } from '@/features/home/composer/CourseVolumeE
 import { CourseVolumeListMenu } from '@/features/home/composer/CourseVolumeListMenu'
 import { CourseVolumeMapMenu } from '@/features/home/composer/CourseVolumeMapMenu'
 import { CourseVolumeRangeMenu } from '@/features/home/composer/CourseVolumeRangeMenu'
+import { CourseVolumeReadoutRulerMenu } from '@/features/home/composer/CourseVolumeReadoutRulerMenu'
 import { CourseVolumeRulerMenu } from '@/features/home/composer/CourseVolumeRulerMenu'
 import { CourseVolumeSliderMenu } from '@/features/home/composer/CourseVolumeSliderMenu'
 import { CourseVolumeSpecMenu } from '@/features/home/composer/CourseVolumeSpecMenu'
+import { CourseVolumeTickRulerMenu } from '@/features/home/composer/CourseVolumeTickRulerMenu'
 import { CourseVolumeTilesMenu } from '@/features/home/composer/CourseVolumeTilesMenu'
 import { type CourseVolume } from '@/features/home/composer/courseVolume'
 
 // 体量菜单的候选样式。
+//
+// 第三轮：尺子和 ruler 一样，换掉尺子下面那一行灰色小字。
+// - ruler-ticks：尺子下面是真的刻线，一条刻线一个知识点，数标在长刻线下面；
+// - ruler-readout：尺子下面什么都没有，量出来的数写在尺子右边。
 //
 // 第二轮：每一档装得下多少写在选项自己身上，菜单里没有说明文字。
 // - ruler：三档排成一把尺子，哪一档装得多哪一段就长，下面是刻度；
@@ -26,6 +32,8 @@ import { type CourseVolume } from '@/features/home/composer/courseVolume'
 // - list：三档单选的列表；
 // - slider：三档滑杆。
 export type CourseVolumeMenuVariant =
+  | 'ruler-ticks'
+  | 'ruler-readout'
   | 'ruler'
   | 'tiles'
   | 'spec'
@@ -46,6 +54,12 @@ export function CourseVolumeMenu({
   value: CourseVolume
   variant: CourseVolumeMenuVariant
 }) {
+  if (variant === 'ruler-ticks') {
+    return <CourseVolumeTickRulerMenu value={value} onValueChange={onValueChange} />
+  }
+  if (variant === 'ruler-readout') {
+    return <CourseVolumeReadoutRulerMenu value={value} onValueChange={onValueChange} />
+  }
   if (variant === 'ruler') {
     return <CourseVolumeRulerMenu value={value} onValueChange={onValueChange} />
   }

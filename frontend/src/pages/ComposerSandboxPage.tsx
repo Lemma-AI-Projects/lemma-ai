@@ -17,13 +17,16 @@ import {
 
 // 待选的输入框样式；要比较新样式时在这里加一项。
 // 点开左下角的体量胶囊看体量菜单。
-// - 「体量菜单 2」是这一轮的：每一档装得下多少写在选项自己身上，菜单里没有说明文字。
-// - 「体量菜单」是上一轮的：菜单里另有一句话说明这一档。
+// - 「体量菜单 3」是这一轮的：尺子和「刻度」一样，换掉尺子下面那一行灰色小字。
+// - 「体量菜单 2」是上一轮的：每一档装得下多少写在选项自己身上，菜单里没有说明文字。
+// - 「体量菜单」是更早一轮的：菜单里另有一句话说明这一档。
 const COMPOSER_CANDIDATES: {
   id: string
   label: string
   volumeControl: HomeComposerVolumeControl
 }[] = [
+  { id: 'volume3-ticks', label: '体量菜单 3：刻线', volumeControl: 'ruler-ticks' },
+  { id: 'volume3-readout', label: '体量菜单 3：读数', volumeControl: 'ruler-readout' },
   { id: 'volume2-ruler', label: '体量菜单 2：刻度', volumeControl: 'ruler' },
   { id: 'volume2-tiles', label: '体量菜单 2：地图', volumeControl: 'tiles' },
   { id: 'volume2-spec', label: '体量菜单 2：列表', volumeControl: 'spec' },
