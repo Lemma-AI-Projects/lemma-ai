@@ -2,35 +2,35 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { RotateCcw } from 'lucide-react'
 
 import { SandboxVariantSwitch } from '@/components/SandboxVariantSwitch'
-import { ConversationLayout } from '@/features/conversation/ConversationLayout'
-import { ConversationMessageList } from '@/features/conversation/ConversationMessageList'
-import { ConversationMoreMenu } from '@/features/conversation/ConversationMoreMenu'
-import { ConversationTurn } from '@/features/conversation/ConversationTurn'
+import { ConversationLayout } from '@/archive/questionnaire/features/conversation/ConversationLayout'
+import { ConversationMessageList } from '@/archive/questionnaire/features/conversation/ConversationMessageList'
+import { ConversationMoreMenu } from '@/archive/questionnaire/features/conversation/ConversationMoreMenu'
+import { ConversationTurn } from '@/archive/questionnaire/features/conversation/ConversationTurn'
 import {
   createConversationTurns,
   type ConversationSourceMessage,
-} from '@/features/conversation/createConversationTurns'
-import { ConversationQuestionnaireCollapsed } from '@/features/conversation/questionnaire/ConversationQuestionnaireCollapsed'
-import { QuestionnaireComposerTag } from '@/features/conversation/questionnaire/ConversationQuestionnaireCustomEntry'
+} from '@/archive/questionnaire/features/conversation/createConversationTurns'
+import { ConversationQuestionnaireCollapsed } from '@/archive/questionnaire/features/conversation/questionnaire/ConversationQuestionnaireCollapsed'
+import { QuestionnaireComposerTag } from '@/archive/questionnaire/features/conversation/questionnaire/ConversationQuestionnaireCustomEntry'
 import {
   ConversationQuestionnaireDock,
   type QuestionnaireMultipleStyle,
   type QuestionnaireSingleStyle,
   type QuestionnaireUnderlay,
-} from '@/features/conversation/questionnaire/ConversationQuestionnaireDock'
-import { ConversationQuestionnaireReceipt } from '@/features/conversation/questionnaire/ConversationQuestionnaireReceipt'
+} from '@/archive/questionnaire/features/conversation/questionnaire/ConversationQuestionnaireDock'
+import { ConversationQuestionnaireReceipt } from '@/archive/questionnaire/features/conversation/questionnaire/ConversationQuestionnaireReceipt'
 import {
   type QuestionnaireDraft,
   type QuestionnaireQuestion,
-} from '@/features/conversation/questionnaire/questionnaire'
-import { useQuestionnaire } from '@/features/conversation/questionnaire/useQuestionnaire'
-import { useStickToBottom } from '@/features/conversation/useStickToBottom'
+} from '@/archive/questionnaire/features/conversation/questionnaire/questionnaire'
+import { useQuestionnaire } from '@/archive/questionnaire/features/conversation/questionnaire/useQuestionnaire'
+import { useStickToBottom } from '@/archive/questionnaire/features/conversation/useStickToBottom'
 import {
   questionnaireSandboxMessages,
   questionnaireSandboxReply,
   questionnaireSandboxSamples,
   type QuestionnaireSampleId,
-} from '@/mock/questionnaireSandbox'
+} from '@/archive/questionnaire/mock/questionnaireSandbox'
 
 const SAMPLE_OPTIONS: { value: QuestionnaireSampleId; label: string }[] = [
   { value: 'single-last', label: '末题单选' },

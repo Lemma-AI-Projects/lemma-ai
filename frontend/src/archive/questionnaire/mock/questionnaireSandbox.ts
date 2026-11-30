@@ -1,6 +1,6 @@
-import type { ConversationSourceMessage } from '@/features/conversation/createConversationTurns'
-import type { QuestionnaireQuestion } from '@/features/conversation/questionnaire/questionnaire'
-import { chatSandboxMessages } from '@/mock/chatSandboxMessages'
+import type { ConversationSourceMessage } from '@/archive/questionnaire/features/conversation/createConversationTurns'
+import type { QuestionnaireQuestion } from '@/archive/questionnaire/features/conversation/questionnaire/questionnaire'
+import { chatSandboxMessages } from '@/archive/questionnaire/mock/chatSandboxMessages'
 
 // 问卷 Sandbox 用的示例数据：问卷还没有后端契约。
 

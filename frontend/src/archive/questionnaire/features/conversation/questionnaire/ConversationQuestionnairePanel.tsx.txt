@@ -1,3 +1,7 @@
+// [档案] 更早的一版问卷面板（选项是一张张细边框的卡片），原样保存，只多了这三行说明。
+// 它从来没有被任何页面用过，也编译不过（它要的 getAnswer、listAnswerTexts 在 questionnaire.ts 里没有过），
+// 所以存成 .txt：留着源码可以翻看，不参与类型检查和构建，档案页里也打不开它。
+
 import {
   useEffect,
   useId,

@@ -26,7 +26,7 @@ export function getCustomAnswers(
 }
 
 // 给一道题记下一条回答，返回新的草稿。
-// 点一个选项和发来一条自己写的回答走的是同一条规则：
+// 点一个选项和填入一条自己写的回答走的是同一条规则：
 // - 单选：换成这一条；
 // - 多选：还没有就加上，已经有了就去掉。
 export function applyAnswer(

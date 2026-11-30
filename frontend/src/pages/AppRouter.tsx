@@ -1,3 +1,4 @@
+import { lazy, Suspense } from 'react'
 import { type RouteObject, useRoutes } from 'react-router-dom'
 import { RequireAuth } from '@/features/auth/RequireAuth'
 import { AppLayout } from '@/layouts/AppLayout'
@@ -16,9 +17,14 @@ import { LandingPage } from '@/pages/LandingPage'
 import { LoginPage } from '@/pages/LoginPage'
 import { PluginsPage } from '@/pages/PluginsPage'
 import { ProjectPage } from '@/pages/ProjectPage'
-import { QuestionnaireSandboxPage } from '@/pages/QuestionnaireSandboxPage'
 import { SchedulePage } from '@/pages/SchedulePage'
 import { ScheduleSandboxPage } from '@/pages/ScheduleSandboxPage'
+
+// 设计档案（src/archive）：组件定稿那天的调试页，连同当时所有的候选方案。
+// 只在开发环境注册、按需加载，所以不进正式的构建产物；侧边栏里没有入口，直接打开 /archive。
+const ArchiveRouter = import.meta.env.DEV
+  ? lazy(() => import('@/archive/ArchiveRouter'))
+  : null
 
 const routes: RouteObject[] = [
   {
@@ -72,11 +78,6 @@ const routes: RouteObject[] = [
             element: <ChatSandboxPage />,
           },
           {
-            // 问卷预览：问卷贴在输入框上方、一次一题的新交互。
-            path: 'sandbox/questionnaire',
-            element: <QuestionnaireSandboxPage />,
-          },
-          {
             path: 'sandbox/quiz',
             element: <CourseQuizSandboxPage />,
           },
@@ -107,6 +108,18 @@ const routes: RouteObject[] = [
             path: 'project/:id',
             element: <ProjectPage />,
           },
+          ...(ArchiveRouter
+            ? [
+                {
+                  path: 'archive/*',
+                  element: (
+                    <Suspense fallback={null}>
+                      <ArchiveRouter />
+                    </Suspense>
+                  ),
+                },
+              ]
+            : []),
         ],
       },
     ],
