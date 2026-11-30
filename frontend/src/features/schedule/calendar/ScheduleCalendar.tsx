@@ -1,5 +1,8 @@
 import { ScheduleTimeline } from '../ScheduleTimeline'
 import { type CalendarLayout } from './CalendarFrame'
+import { type CalendarHeadingLook } from './CalendarMonthHeading'
+import { type CalendarNavigation } from './CalendarNavFrame'
+import { type CalendarReach } from './CalendarZoomFrame'
 import { type CalendarCourseEntry } from './courseEntry/calendarCourseEntry'
 import { CourseEntryFocusWeekCalendar } from './courseEntry/CourseEntryFocusWeekCalendar'
 import { CourseEntryPlannerTileCalendar } from './courseEntry/CourseEntryPlannerTileCalendar'
@@ -22,8 +25,41 @@ import { type ScheduleCalendarProps } from './scheduleCalendarShared'
 
 // 日程页右侧日历的候选方案。
 //
+// 第十轮（回到第六轮的外框上改两处，见 CalendarZoomFrame）：标题只有月份的名字，一个词；
+// 月份栏只列计划所在的那几个月，两头不再有「点了才会往外长」的月份。
+// 去月份栏以外的月份有三种做法，由 `reach` 决定：全年总览加翻页、只有全年总览、只有翻页。
+// 格子和第五到九轮是同一套：
+// - zoom-ring-month：日环月历 10；
+// - zoom-task-tile：任务月历 9；
+// - zoom-planner-tile：清单 8；
+// - zoom-focus-week：聚焦周 8。
+//
+// 第九轮（见 CalendarSplitFrame）：侧栏通栏，年份、十二个月、回到今天都在侧栏里，
+// 选月份只有侧栏这一处；标题只有月份的名字，和侧栏顶上的年份在同一行。
+// 格子和第五到八轮是同一套：
+// - split-ring-month：日环月历 9；
+// - split-task-tile：任务月历 8；
+// - split-planner-tile：清单 7；
+// - split-focus-week：聚焦周 7。
+//
+// 第八轮（重新定「怎么去别的月份」和「年月标题长什么样」，一共三套做法，由 `navigation` 决定，
+// 见 CalendarNavFrame）。共同点：露在外面的月份是定下来的几个，不滚、不变长；去远的月份是直接选。
+// 格子和第五到七轮是同一套：
+// - nav-ring-month：日环月历 8；
+// - nav-task-tile：任务月历 7；
+// - nav-planner-tile：清单 6；
+// - nav-focus-week：聚焦周 6。
+//
+// 第七轮（在第六轮的外框上改两处，见 CalendarFrame 的 scroll）：
+// 侧栏不再只列有安排的那几个月，而是一条可以一直上下滚的月份，去远的月份不用一个一个点；
+// 年月标题换了字体样式，由 `heading` 决定（见 CalendarMonthHeading）。格子和第五、六轮是同一套：
+// - scroll-ring-month：日环月历 7；
+// - scroll-task-tile：任务月历 6；
+// - scroll-planner-tile：清单 5；
+// - scroll-focus-week：聚焦周 5。
+//
 // 第六轮（把第五轮的两种外框合成一种：上面一条顶栏放年月和两枚筛选胶囊，
-// 左边留着侧栏、放一条连续的月份，没有「年」这一层，也没有翻月的箭头。见 CalendarFrame 的 timeline）。
+// 左边留着侧栏、只列有安排的那几个月，没有「年」这一层，也没有翻月的箭头。见 CalendarFrame 的 timeline）。
 // 格子和第五轮是同一套：
 // - timeline-ring-month：日环月历 6；
 // - timeline-task-tile：任务月历 5；
@@ -65,6 +101,22 @@ import { type ScheduleCalendarProps } from './scheduleCalendarShared'
 //
 // 除了「现状」，都不再用长短表示「要花多久」：格子里只说有几件事、做完没有。
 export type ScheduleCalendarVariant =
+  | 'zoom-ring-month'
+  | 'zoom-task-tile'
+  | 'zoom-planner-tile'
+  | 'zoom-focus-week'
+  | 'split-ring-month'
+  | 'split-task-tile'
+  | 'split-planner-tile'
+  | 'split-focus-week'
+  | 'nav-ring-month'
+  | 'nav-task-tile'
+  | 'nav-planner-tile'
+  | 'nav-focus-week'
+  | 'scroll-ring-month'
+  | 'scroll-task-tile'
+  | 'scroll-planner-tile'
+  | 'scroll-focus-week'
   | 'timeline-ring-month'
   | 'timeline-task-tile'
   | 'timeline-planner-tile'
@@ -91,17 +143,58 @@ export type ScheduleCalendarVariant =
 // 日程页右侧的日历，具体长什么样由 `variant` 决定。
 export function ScheduleCalendar({
   courseEntry,
+  heading,
   layout,
+  navigation = 'plan',
+  reach = 'overview-stepper',
   variant,
   ...props
 }: ScheduleCalendarProps & {
   // 只对第四轮的四套起作用。
   courseEntry?: CalendarCourseEntry
+  // 只对第七轮的四套起作用：年月标题的字体样式。
+  heading?: CalendarHeadingLook
   // 只对第五轮的四套起作用：侧栏（rail）还是顶栏（header）。
   layout?: CalendarLayout
+  // 只对第八轮的四套起作用：三套做法里的哪一套。
+  navigation?: CalendarNavigation
+  // 只对第十轮的四套起作用：三种做法里的哪一种。
+  reach?: CalendarReach
   variant: ScheduleCalendarVariant
 }) {
   switch (variant) {
+    case 'zoom-ring-month':
+      return <ScheduleRingMonthCalendar {...props} layout={reach} />
+    case 'zoom-task-tile':
+      return <ScheduleTaskTileCalendar {...props} layout={reach} />
+    case 'zoom-planner-tile':
+      return <SchedulePlannerTileCalendar {...props} layout={reach} />
+    case 'zoom-focus-week':
+      return <ScheduleFocusWeekCalendar {...props} layout={reach} />
+    case 'split-ring-month':
+      return <ScheduleRingMonthCalendar {...props} layout="split" />
+    case 'split-task-tile':
+      return <ScheduleTaskTileCalendar {...props} layout="split" />
+    case 'split-planner-tile':
+      return <SchedulePlannerTileCalendar {...props} layout="split" />
+    case 'split-focus-week':
+      return <ScheduleFocusWeekCalendar {...props} layout="split" />
+    case 'nav-ring-month':
+      return <ScheduleRingMonthCalendar {...props} layout={navigation} />
+    case 'nav-task-tile':
+      return <ScheduleTaskTileCalendar {...props} layout={navigation} />
+    case 'nav-planner-tile':
+      return <SchedulePlannerTileCalendar {...props} layout={navigation} />
+    case 'nav-focus-week':
+      return <ScheduleFocusWeekCalendar {...props} layout={navigation} />
+    case 'scroll-ring-month':
+      return <ScheduleRingMonthCalendar {...props} layout="scroll" heading={heading} />
+    case 'scroll-task-tile':
+      return <ScheduleTaskTileCalendar {...props} layout="scroll" heading={heading} />
+    case 'scroll-planner-tile':
+      return <SchedulePlannerTileCalendar {...props} layout="scroll" heading={heading} />
+    case 'scroll-focus-week':
+      return <ScheduleFocusWeekCalendar {...props} layout="scroll" heading={heading} />
     case 'timeline-ring-month':
       return <ScheduleRingMonthCalendar {...props} layout="timeline" />
     case 'timeline-task-tile':

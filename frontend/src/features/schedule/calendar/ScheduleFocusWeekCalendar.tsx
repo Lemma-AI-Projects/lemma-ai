@@ -6,6 +6,7 @@ import { cn } from '@/lib/utils'
 import { dayKey, type ScheduleTask } from '../getScheduleTasks'
 import { NO_TASKS, useCalendarFilters, useFilteredTasksByDay } from './calendarFilters'
 import { CalendarFrame, type CalendarLayout } from './CalendarFrame'
+import { type CalendarHeadingLook } from './CalendarMonthHeading'
 import {
   CALENDAR_TILE_GAP,
   calendarTileClassName,
@@ -153,7 +154,7 @@ function FocusWeekTasks({
   )
 }
 
-// 日历方案「聚焦周 3」和「聚焦周 4」（同一套格子，外框不同）：整个月都在，但只有一周是展开的。
+// 日历方案「聚焦周 3」到「聚焦周 8」（同一套格子，外框不同）：整个月都在，但只有一周是展开的。
 //
 // - 外框由 `layout` 决定（见 CalendarFrame）。
 //   课程和「做完没有」都是两枚筛选胶囊。
@@ -165,12 +166,16 @@ function FocusWeekTasks({
 // - 筛了课程或者「做完没有」之后，圆环和任务名都只算留下来的任务。
 // - 今天是数字下面一个小圆点；悬停和选中都只是底色深一档。
 export function ScheduleFocusWeekCalendar({
+  heading,
   layout = 'rail',
   onSelectDate,
   selectedDate,
   tasksByDay,
   today,
-}: ScheduleCalendarProps & { layout?: CalendarLayout }) {
+}: ScheduleCalendarProps & {
+  heading?: CalendarHeadingLook
+  layout?: CalendarLayout
+}) {
   const [month, setMonthStart] = useFollowSelectedDate(selectedDate, startOfMonth)
   // 这里的行高本来就跟着展开哪一周变，所以只排到月底那一周，把高度留给任务名。
   const weeks = useMemo(() => getMonthWeeksToEnd(month), [month])
@@ -199,6 +204,7 @@ export function ScheduleFocusWeekCalendar({
     <CalendarDayPeekProvider>
       <CalendarFrame
         layout={layout}
+        heading={heading}
         month={month}
         today={today}
         tasksByDay={tasksByDay}

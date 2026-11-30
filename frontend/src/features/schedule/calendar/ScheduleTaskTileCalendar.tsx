@@ -4,6 +4,7 @@ import { addMonths, format, isSameDay, isSameMonth, startOfMonth } from 'date-fn
 import { dayKey } from '../getScheduleTasks'
 import { NO_TASKS, useCalendarFilters, useFilteredTasksByDay } from './calendarFilters'
 import { CalendarFrame, type CalendarLayout } from './CalendarFrame'
+import { type CalendarHeadingLook } from './CalendarMonthHeading'
 import { CalendarTaskTile } from './CalendarTaskTile'
 import {
   CALENDAR_MONTH_GRID_MAX_HEIGHT,
@@ -19,7 +20,7 @@ import {
   type ScheduleCalendarProps,
 } from './scheduleCalendarShared'
 
-// 日历方案「任务月历 4」和「任务月历 5」（同一套格子，外框不同）：每天要做的事直接写在月历上。
+// 日历方案「任务月历 4」到「任务月历 9」（同一套格子，外框不同）：每天要做的事直接写在月历上。
 //
 // - 外框由 `layout` 决定（见 CalendarFrame）。
 //   课程和「做完没有」都是两枚筛选胶囊。
@@ -29,12 +30,16 @@ import {
 // - 筛了课程或者「做完没有」之后，片里只写留下来的任务。
 // - 今天是数字旁边一个小圆点；悬停和选中都只是底色深一档。
 export function ScheduleTaskTileCalendar({
+  heading,
   layout = 'rail',
   onSelectDate,
   selectedDate,
   tasksByDay,
   today,
-}: ScheduleCalendarProps & { layout?: CalendarLayout }) {
+}: ScheduleCalendarProps & {
+  heading?: CalendarHeadingLook
+  layout?: CalendarLayout
+}) {
   const [month, setMonthStart] = useFollowSelectedDate(selectedDate, startOfMonth)
   const weeks = useMemo(() => getMonthWeeks(month), [month])
   const courses = useMemo(() => summarizeCourses(tasksByDay, month), [tasksByDay, month])
@@ -49,6 +54,7 @@ export function ScheduleTaskTileCalendar({
   return (
     <CalendarFrame
       layout={layout}
+      heading={heading}
       month={month}
       today={today}
       tasksByDay={tasksByDay}

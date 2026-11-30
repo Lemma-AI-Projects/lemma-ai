@@ -4,24 +4,17 @@ import { addMonths, format, isSameMonth, startOfMonth } from 'date-fns'
 import { CircularProgress } from '@/components/CircularProgress'
 import { cn } from '@/lib/utils'
 import {
+  getCenteredTopRow,
+  getVisibleMonthRows,
+  MONTH_ROW_GAP,
+  MONTH_ROW_PITCH,
+} from './calendarMonthRows'
+import {
   monthKey,
   tallyPercent,
   useElementSize,
   type TaskTally,
 } from './scheduleCalendarShared'
-
-// 一行的高度、行与行之间的缝（和 h-8、gap-0.5 对应）。
-const ROW_HEIGHT = 32
-const ROW_GAP = 2
-const ROW_PITCH = ROW_HEIGHT + ROW_GAP
-
-// 把第 `index` 行放到中间时，这一栏最上面露出来的是第几行。
-function getCenteredTopRow(index: number, visibleRows: number, rowCount: number): number {
-  return Math.min(
-    Math.max(index - Math.floor((visibleRows - 1) / 2), 0),
-    Math.max(rowCount - visibleRows, 0)
-  )
-}
 
 // 月历左边的月份栏：这份学习计划排到了哪几个月，一个月一行，从上到下就是从过去到将来；
 // 最下面是回到今天。
@@ -76,9 +69,7 @@ export function CalendarMonthTimeline({
   const selectedIndex = months.findIndex((item) => isSameMonth(item, month))
   const todayIndex = months.findIndex((item) => isSameMonth(item, today))
   // 这一栏放得下几整行。还没量到有多高时先不排。
-  const visibleRows = areaSize
-    ? Math.max(Math.floor((areaSize.height + ROW_GAP) / ROW_PITCH), 1)
-    : 0
+  const visibleRows = areaSize ? getVisibleMonthRows(areaSize.height) : 0
 
   // 正在看的月份变了（点了邻月的日子、回到今天、清单滚到了别的月）而且不在这一栏里露着时，
   // 把它滚到中间；本来就露着的话不动，免得点一下整栏跟着跳。
@@ -87,12 +78,13 @@ export function CalendarMonthTimeline({
     if (!scroller || visibleRows === 0 || selectedIndex < 0) {
       return
     }
-    const centeredTop = getCenteredTopRow(selectedIndex, visibleRows, rowCount) * ROW_PITCH
+    const centeredTop =
+      getCenteredTopRow(selectedIndex, visibleRows, rowCount) * MONTH_ROW_PITCH
     if (!positionedRef.current) {
       positionedRef.current = true
       scroller.scrollTop = centeredTop
     } else {
-      const firstVisible = Math.round(scroller.scrollTop / ROW_PITCH)
+      const firstVisible = Math.round(scroller.scrollTop / MONTH_ROW_PITCH)
       if (selectedIndex < firstVisible || selectedIndex > firstVisible + visibleRows - 1) {
         scroller.scrollTo({ top: centeredTop, behavior: 'smooth' })
       }
@@ -126,7 +118,7 @@ export function CalendarMonthTimeline({
           aria-orientation="vertical"
           aria-label="Month"
           className="scrollbar-hidden flex snap-y snap-mandatory flex-col gap-0.5 overflow-y-auto"
-          style={{ height: Math.max(visibleRows * ROW_PITCH - ROW_GAP, 0) }}
+          style={{ height: Math.max(visibleRows * MONTH_ROW_PITCH - MONTH_ROW_GAP, 0) }}
         >
           {months.map((item, index) => {
             const selected = index === selectedIndex
@@ -189,7 +181,7 @@ export function CalendarMonthTimeline({
             // 本来就在看这个月、只是这一栏被滚走了的时候，也要滚回来。
             if (todayIndex >= 0) {
               scrollerRef.current?.scrollTo({
-                top: getCenteredTopRow(todayIndex, visibleRows, rowCount) * ROW_PITCH,
+                top: getCenteredTopRow(todayIndex, visibleRows, rowCount) * MONTH_ROW_PITCH,
                 behavior: 'smooth',
               })
             }

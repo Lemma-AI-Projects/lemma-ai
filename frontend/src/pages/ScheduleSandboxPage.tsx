@@ -3,6 +3,9 @@ import { isSameDay, startOfDay } from 'date-fns'
 
 import { SandboxVariantSwitch } from '@/components/SandboxVariantSwitch'
 import { type CalendarLayout } from '@/features/schedule/calendar/CalendarFrame'
+import { type CalendarHeadingLook } from '@/features/schedule/calendar/CalendarMonthHeading'
+import { type CalendarNavigation } from '@/features/schedule/calendar/CalendarNavFrame'
+import { type CalendarReach } from '@/features/schedule/calendar/CalendarZoomFrame'
 import { type CalendarCourseEntry } from '@/features/schedule/calendar/courseEntry/calendarCourseEntry'
 import {
   ScheduleCalendar,
@@ -33,27 +36,80 @@ type CalendarOption =
   | `first:${ScheduleCalendarVariant}`
   | `design:${DesignCalendarVariant}`
 
-// 第五轮的两种外框。这一轮的外框是定死的，不在这里选。
-type PreviousRoundLayout = Exclude<CalendarLayout, 'timeline'>
+// 第五轮的两种外框。之后几轮的外框是定死的，不在这里选。
+type RoundFiveLayout = Extract<CalendarLayout, 'rail' | 'header'>
 
-// 这一轮的新方案（第六轮）：顶栏加一条连续的月份侧栏。
+// 这一轮的新方案（第十轮）：回到「日环月历 6」的外框上，改标题和「怎么去月份栏以外的月份」。
 const CURRENT_ROUND_OPTIONS: { value: CalendarOption; label: string }[] = [
+  { value: 'first:zoom-ring-month', label: '日环月历 10' },
+  { value: 'first:zoom-task-tile', label: '任务月历 9' },
+  { value: 'first:zoom-planner-tile', label: '清单 8' },
+  { value: 'first:zoom-focus-week', label: '聚焦周 8' },
+]
+
+// 这一轮里，怎么去月份栏以外的月份。
+const REACH_OPTIONS: { value: CalendarReach; label: string }[] = [
+  { value: 'overview-stepper', label: '总览加翻页' },
+  { value: 'overview', label: '只有总览' },
+  { value: 'stepper', label: '只有翻页' },
+]
+
+// 上一轮的四套（第九轮），原样留着对照。
+const PREVIOUS_ROUND_OPTIONS: { value: CalendarOption; label: string }[] = [
+  { value: 'first:split-ring-month', label: '日环月历 9' },
+  { value: 'first:split-task-tile', label: '任务月历 8' },
+  { value: 'first:split-planner-tile', label: '清单 7' },
+  { value: 'first:split-focus-week', label: '聚焦周 7' },
+]
+
+// 第八轮的四套，原样留着对照，收在「更早的方案」里。
+const ROUND_EIGHT_OPTIONS: { value: CalendarOption; label: string }[] = [
+  { value: 'first:nav-ring-month', label: '日环月历 8' },
+  { value: 'first:nav-task-tile', label: '任务月历 7' },
+  { value: 'first:nav-planner-tile', label: '清单 6' },
+  { value: 'first:nav-focus-week', label: '聚焦周 6' },
+]
+
+// 第八轮的三套做法。
+const NAVIGATION_OPTIONS: { value: CalendarNavigation; label: string }[] = [
+  { value: 'plan', label: '计划栏' },
+  { value: 'pager', label: '翻页' },
+  { value: 'year', label: '年月分开' },
+]
+
+// 第七轮的四套，原样留着对照，收在「更早的方案」里。
+const ROUND_SEVEN_OPTIONS: { value: CalendarOption; label: string }[] = [
+  { value: 'first:scroll-ring-month', label: '日环月历 7' },
+  { value: 'first:scroll-task-tile', label: '任务月历 6' },
+  { value: 'first:scroll-planner-tile', label: '清单 5' },
+  { value: 'first:scroll-focus-week', label: '聚焦周 5' },
+]
+
+// 第七轮的年月标题用哪种字体样式。
+const HEADING_OPTIONS: { value: CalendarHeadingLook; label: string }[] = [
+  { value: 'weight', label: '粗细' },
+  { value: 'plain', label: '一体' },
+  { value: 'serif', label: '衬线' },
+]
+
+// 第六轮的四套，原样留着对照，收在「更早的方案」里。
+const ROUND_SIX_OPTIONS: { value: CalendarOption; label: string }[] = [
   { value: 'first:timeline-ring-month', label: '日环月历 6' },
   { value: 'first:timeline-task-tile', label: '任务月历 5' },
   { value: 'first:timeline-planner-tile', label: '清单 4' },
   { value: 'first:timeline-focus-week', label: '聚焦周 4' },
 ]
 
-// 上一轮的四套（第五轮），原样留着对照。
-const PREVIOUS_ROUND_OPTIONS: { value: CalendarOption; label: string }[] = [
+// 第五轮的四套，原样留着对照，收在「更早的方案」里。
+const ROUND_FIVE_OPTIONS: { value: CalendarOption; label: string }[] = [
   { value: 'first:ring-month', label: '日环月历 5' },
   { value: 'first:task-tile', label: '任务月历 4' },
   { value: 'first:planner-tile', label: '清单 3' },
   { value: 'first:focus-week', label: '聚焦周 3' },
 ]
 
-// 上一轮的外框：左边一栏月份，还是上面一条顶栏。
-const LAYOUT_OPTIONS: { value: PreviousRoundLayout; label: string }[] = [
+// 第五轮的外框：左边一栏月份，还是上面一条顶栏。
+const LAYOUT_OPTIONS: { value: RoundFiveLayout; label: string }[] = [
   { value: 'rail', label: '侧栏' },
   { value: 'header', label: '顶栏' },
 ]
@@ -92,6 +148,10 @@ const EARLIER_OPTION_GROUPS: {
   label: string
   options: { value: CalendarOption; label: string }[]
 }[] = [
+  { label: '第八轮', options: ROUND_EIGHT_OPTIONS },
+  { label: '第七轮', options: ROUND_SEVEN_OPTIONS },
+  { label: '第六轮', options: ROUND_SIX_OPTIONS },
+  { label: '第五轮', options: ROUND_FIVE_OPTIONS },
   { label: '第四轮', options: ROUND_FOUR_OPTIONS },
   {
     label: '第三轮',
@@ -140,9 +200,12 @@ const RING_MARK_OPTIONS: { value: RingMonthMark; label: string }[] = [
 export function ScheduleSandboxPage() {
   const [today] = useState(() => startOfDay(new Date()))
   const [selectedDate, setSelectedDate] = useState(today)
-  const [option, setOption] = useState<CalendarOption>('first:timeline-ring-month')
+  const [option, setOption] = useState<CalendarOption>('first:zoom-ring-month')
+  const [reach, setReach] = useState<CalendarReach>('overview-stepper')
   const [ringMark, setRingMark] = useState<RingMonthMark>('ring')
-  const [layout, setLayout] = useState<PreviousRoundLayout>('rail')
+  const [navigation, setNavigation] = useState<CalendarNavigation>('plan')
+  const [heading, setHeading] = useState<CalendarHeadingLook>('weight')
+  const [layout, setLayout] = useState<RoundFiveLayout>('rail')
   // 在「课程」里选过之后，换方案也沿用这个选择；没选过是 null。
   const [chosenCourseEntry, setCourseEntry] = useState<CalendarCourseEntry | null>(null)
 
@@ -161,6 +224,9 @@ export function ScheduleSandboxPage() {
   const [set, variant] = option.split(':') as ['first' | 'design', string]
   const isCurrentRound = CURRENT_ROUND_OPTIONS.some((item) => item.value === option)
   const isPreviousRound = PREVIOUS_ROUND_OPTIONS.some((item) => item.value === option)
+  const isRoundEight = ROUND_EIGHT_OPTIONS.some((item) => item.value === option)
+  const isRoundSeven = ROUND_SEVEN_OPTIONS.some((item) => item.value === option)
+  const isRoundFive = ROUND_FIVE_OPTIONS.some((item) => item.value === option)
   const isRoundFour = ROUND_FOUR_OPTIONS.some((item) => item.value === option)
   const isEarlierOption = !isCurrentRound && !isPreviousRound
   const courseEntryOptions = getCourseEntryOptions(option)
@@ -182,20 +248,20 @@ export function ScheduleSandboxPage() {
           value={option}
           onValueChange={setOption}
         />
+        {isCurrentRound && (
+          <SandboxVariantSwitch
+            label="做法"
+            options={REACH_OPTIONS}
+            value={reach}
+            onValueChange={setReach}
+          />
+        )}
         <SandboxVariantSwitch
           label="上一轮"
           options={PREVIOUS_ROUND_OPTIONS}
           value={option}
           onValueChange={setOption}
         />
-        {isPreviousRound && (
-          <SandboxVariantSwitch
-            label="布局"
-            options={LAYOUT_OPTIONS}
-            value={layout}
-            onValueChange={setLayout}
-          />
-        )}
         <label className="flex items-center gap-2 text-xs text-zinc-500">
           更早的方案
           <select
@@ -221,6 +287,30 @@ export function ScheduleSandboxPage() {
             ))}
           </select>
         </label>
+        {isRoundEight && (
+          <SandboxVariantSwitch
+            label="做法"
+            options={NAVIGATION_OPTIONS}
+            value={navigation}
+            onValueChange={setNavigation}
+          />
+        )}
+        {isRoundSeven && (
+          <SandboxVariantSwitch
+            label="标题"
+            options={HEADING_OPTIONS}
+            value={heading}
+            onValueChange={setHeading}
+          />
+        )}
+        {isRoundFive && (
+          <SandboxVariantSwitch
+            label="布局"
+            options={LAYOUT_OPTIONS}
+            value={layout}
+            onValueChange={setLayout}
+          />
+        )}
         {isRoundFour && (
           <SandboxVariantSwitch
             label="课程"
@@ -247,11 +337,21 @@ export function ScheduleSandboxPage() {
           onBackToToday={() => setSelectedDate(today)}
         />
         <div className="flex min-w-0 flex-1 flex-col overflow-hidden rounded-md border border-zinc-200/80 bg-zinc-50">
-          {/* 换方案时整个重建：每个方案各自记着正在看哪个月（或哪一周），都从今天开始。 */}
+          {/* 换方案时整个重建：每个方案各自记着正在看哪个月（或哪一周），都从今天开始。
+              第十轮、第八轮换「做法」也整个重建：外框的结构不一样，格子要重新量尺寸。 */}
           {set === 'first' ? (
             <ScheduleCalendar
-              key={option}
+              key={
+                isCurrentRound
+                  ? `${option}:${reach}`
+                  : isRoundEight
+                    ? `${option}:${navigation}`
+                    : option
+              }
               variant={variant as ScheduleCalendarVariant}
+              reach={reach}
+              navigation={navigation}
+              heading={heading}
               layout={layout}
               courseEntry={courseEntry}
               today={today}

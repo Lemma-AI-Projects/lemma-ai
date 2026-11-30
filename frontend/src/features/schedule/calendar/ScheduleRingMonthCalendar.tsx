@@ -5,6 +5,7 @@ import { cn } from '@/lib/utils'
 import { dayKey } from '../getScheduleTasks'
 import { NO_TASKS, useCalendarFilters, useFilteredTasksByDay } from './calendarFilters'
 import { CalendarFrame, type CalendarLayout } from './CalendarFrame'
+import { type CalendarHeadingLook } from './CalendarMonthHeading'
 import {
   CALENDAR_MONTH_GRID_MAX_HEIGHT,
   calendarTileClassName,
@@ -29,7 +30,7 @@ import {
 const RING_VIEW_SIZE = 48
 const RING_STROKE_WIDTH = 3
 
-// 日历方案「日环月历 5」和「日环月历 6」（同一套格子，外框不同）：格子里不写任务名，每天一圈分段的进度环，鼠标停一下浮出这天的任务。
+// 日历方案「日环月历 5」到「日环月历 10」（同一套格子，外框不同）：格子里不写任务名，每天一圈分段的进度环，鼠标停一下浮出这天的任务。
 //
 // - 外框由 `layout` 决定（见 CalendarFrame）。
 //   课程和「做完没有」都是两枚筛选胶囊。
@@ -38,12 +39,16 @@ const RING_STROKE_WIDTH = 3
 // - 今天是数字下面一个小圆点。
 // - 筛了课程或者「做完没有」之后，圆环只画留下来的任务，没有的日子圆环消失、数字变浅。
 export function ScheduleRingMonthCalendar({
+  heading,
   layout = 'rail',
   onSelectDate,
   selectedDate,
   tasksByDay,
   today,
-}: ScheduleCalendarProps & { layout?: CalendarLayout }) {
+}: ScheduleCalendarProps & {
+  heading?: CalendarHeadingLook
+  layout?: CalendarLayout
+}) {
   const [month, setMonthStart] = useFollowSelectedDate(selectedDate, startOfMonth)
   const weeks = useMemo(() => getMonthWeeks(month), [month])
   const courses = useMemo(() => summarizeCourses(tasksByDay, month), [tasksByDay, month])
@@ -54,6 +59,7 @@ export function ScheduleRingMonthCalendar({
     <CalendarDayPeekProvider>
       <CalendarFrame
         layout={layout}
+        heading={heading}
         month={month}
         today={today}
         tasksByDay={tasksByDay}

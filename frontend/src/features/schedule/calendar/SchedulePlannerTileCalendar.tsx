@@ -11,6 +11,7 @@ import {
 import { dayKey } from '../getScheduleTasks'
 import { NO_TASKS, useCalendarFilters, useFilteredTasksByDay } from './calendarFilters'
 import { CalendarFrame, type CalendarLayout } from './CalendarFrame'
+import { type CalendarHeadingLook } from './CalendarMonthHeading'
 import { CalendarTaskTile } from './CalendarTaskTile'
 import {
   CALENDAR_TILE_GAP,
@@ -27,7 +28,7 @@ import {
   type ScheduleCalendarProps,
 } from './scheduleCalendarShared'
 
-// 往前、往后各能滚多少个月。
+// 一卷周历以某个月为中心，往前、往后各铺多少个月。
 const RANGE_MONTHS = 12
 // 一屏至少放几周。窗口很高时多放几周，片才不会变成竖着的长方形。
 const MIN_VISIBLE_WEEKS = 5
@@ -54,7 +55,7 @@ function getVisibleWeeks({ width, height }: { width: number; height: number }): 
   )
 }
 
-// 日历方案「清单 3」和「清单 4」（同一套格子，外框不同）：一张可以一直往下滚的周历表，任务名直接写在片里。
+// 日历方案「清单 3」到「清单 8」（同一套格子，外框不同）：一张可以一直往下滚的周历表，任务名直接写在片里。
 //
 // - 和「任务月历 4」是同一种外框、同一种日期片，区别只在翻月的方式：这里没有整页切换，
 //   所有的周连成一长卷，上下滚动就是翻月，停下时自动对齐到整周。
@@ -63,25 +64,33 @@ function getVisibleWeeks({ width, height }: { width: number; height: number }): 
 // - 没有周与周之间的分割线，片与片之间留一道缝。占了画面中间的那个月的片是灰的，
 //   其它月份的日子没有底色，滚过去时一个月一个月地亮起来。
 // - 年月跟着滚动变；可以按月跳，也可以回到今天。
+// - 一卷铺的是前后各一年。要去的月份不在这一卷里时（从月份栏点了很远的月份、回到今天），
+//   以那个月为中心重新铺一卷，直接落在那个月上。
 export function SchedulePlannerTileCalendar({
+  heading,
   layout = 'rail',
   onSelectDate,
   selectedDate,
   tasksByDay,
   today,
-}: ScheduleCalendarProps & { layout?: CalendarLayout }) {
+}: ScheduleCalendarProps & {
+  heading?: CalendarHeadingLook
+  layout?: CalendarLayout
+}) {
   const [scrollRef, viewportSize] = useElementSize<HTMLDivElement>()
+  // 这一卷周历以哪个月为中心。一打开是所选日期那个月。
+  const [rollCenter, setRollCenter] = useState(() => startOfMonth(selectedDate))
   const weeks = useMemo(() => {
-    const firstMonday = startOfCalendarWeek(
-      startOfMonth(addMonths(today, -RANGE_MONTHS))
-    )
-    const lastDay = endOfMonth(addMonths(today, RANGE_MONTHS))
+    const firstMonday = startOfCalendarWeek(addMonths(rollCenter, -RANGE_MONTHS))
+    const lastDay = endOfMonth(addMonths(rollCenter, RANGE_MONTHS))
     return getWeeks(
       firstMonday,
       Math.ceil((differenceInCalendarDays(lastDay, firstMonday) + 1) / 7)
     )
-  }, [today])
+  }, [rollCenter])
+  // 这一卷的第一天和最后一天。
   const firstMonday = weeks[0][0]
+  const lastDay = weeks[weeks.length - 1][6]
 
   const rowHeight = viewportSize
     ? getTileSpan(viewportSize.height, getVisibleWeeks(viewportSize))
@@ -91,15 +100,29 @@ export function SchedulePlannerTileCalendar({
   // 还没量到滚动区有多高时先不写任务。
   const maxRows = viewportSize ? getTaskTileCapacity(rowHeight) : 0
 
-  // 现在占了画面中间的那个月。
-  const [focusMonth, setFocusMonth] = useState(() => startOfMonth(selectedDate))
+  // 滚到了哪个月（占了画面中间的那个月），连同是在哪一卷里滚到的。
+  // 重新铺了一卷之后，上一卷里的记录就不算数了：这时候看的是新一卷中心的那个月。
+  // 两件事不分开记、也不在重新铺的时候顺手改这个记录，是因为滚动时发出的更新可能排在后面才生效，
+  // 会把刚改好的月份又盖回去。
+  const [scrolledTo, setScrolledTo] = useState<{ roll: Date; month: Date } | null>(null)
+  const focusMonth =
+    scrolledTo && scrolledTo.roll === rollCenter ? scrolledTo.month : rollCenter
   // 按了翻月、还在滚过去的路上时，要去的那个月。连按两下时从它接着算，不从还没更新的标题算。
   const targetMonthRef = useRef<Date | null>(null)
-  // 现在排在画面最上面的是第几周。一打开是所选日期那个月的第一周。
-  const topWeekRef = useRef<number | null>(null)
-  const [initialWeekIndex] = useState(() =>
-    weekIndexOf(firstMonday, startOfMonth(selectedDate))
-  )
+  // 现在排在画面最上面的是第几周。
+  const topWeekRef = useRef(0)
+  // 上一次摆好滚动位置时，铺的是以哪个月为中心的一卷。
+  const placedRollRef = useRef<Date | null>(null)
+
+  // 选中的日期变了（比如左栏点了回到今天）而且不在这一卷里：以它那个月为中心重新铺一卷。
+  const [followedDate, setFollowedDate] = useState(selectedDate)
+  if (followedDate.getTime() !== selectedDate.getTime()) {
+    setFollowedDate(selectedDate)
+    if (selectedDate < firstMonday || selectedDate > lastDay) {
+      setRollCenter(startOfMonth(selectedDate))
+    }
+  }
+
   const courses = useMemo(
     () => summarizeCourses(tasksByDay, focusMonth),
     [tasksByDay, focusMonth]
@@ -107,13 +130,19 @@ export function SchedulePlannerTileCalendar({
   const filters = useCalendarFilters()
   const shownTasksByDay = useFilteredTasksByDay(tasksByDay, filters)
 
-  // 一打开、以及窗口变高变矮（每一周的高度跟着变）之后，把原来排在最上面的那一周放回最上面。
+  // 新铺了一卷（包括一打开）：落在中心那个月的第一周。
+  // 窗口变高变矮（每一周的高度跟着变）之后：把原来排在最上面的那一周放回最上面。
   useLayoutEffect(() => {
     const viewport = scrollRef.current
-    if (viewport) {
-      viewport.scrollTop = (topWeekRef.current ?? initialWeekIndex) * pitch
+    if (!viewport) {
+      return
     }
-  }, [scrollRef, initialWeekIndex, pitch])
+    if (placedRollRef.current !== rollCenter) {
+      placedRollRef.current = rollCenter
+      topWeekRef.current = weekIndexOf(firstMonday, rollCenter)
+    }
+    viewport.scrollTop = topWeekRef.current * pitch
+  }, [scrollRef, rollCenter, firstMonday, pitch])
 
   // 选中的日期完全不在画面里时（比如左栏点了回到今天），滚到它那个月。
   useEffect(() => {
@@ -137,9 +166,16 @@ export function SchedulePlannerTileCalendar({
   }, [scrollRef, firstMonday, selectedDate])
 
   const scrollToMonth = (month: Date) => {
-    targetMonthRef.current = startOfMonth(month)
+    const target = startOfMonth(month)
+    if (target < firstMonday || endOfMonth(target) > lastDay) {
+      // 不在这一卷里：以它为中心重新铺一卷，直接落在那个月上。
+      targetMonthRef.current = null
+      setRollCenter(target)
+      return
+    }
+    targetMonthRef.current = target
     scrollRef.current?.scrollTo({
-      top: weekIndexOf(firstMonday, startOfMonth(month)) * pitch,
+      top: weekIndexOf(firstMonday, target) * pitch,
       behavior: 'smooth',
     })
   }
@@ -158,7 +194,10 @@ export function SchedulePlannerTileCalendar({
     if (targetMonthRef.current && isSameMonth(targetMonthRef.current, month)) {
       targetMonthRef.current = null
     }
-    setFocusMonth((current) => (isSameMonth(current, month) ? current : month))
+    setScrolledTo((current) => {
+      const shown = current && current.roll === rollCenter ? current.month : rollCenter
+      return isSameMonth(shown, month) ? current : { roll: rollCenter, month }
+    })
   }
 
   // 手动滚了，就不再记着刚才要去的那个月。
@@ -169,6 +208,7 @@ export function SchedulePlannerTileCalendar({
   return (
     <CalendarFrame
       layout={layout}
+      heading={heading}
       month={focusMonth}
       today={today}
       tasksByDay={tasksByDay}
