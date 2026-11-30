@@ -9,6 +9,7 @@ import {
 import { Share2 } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
+import { cn } from '@/lib/utils'
 import {
   DOCK_EASING,
   DOCK_ENTER_DURATION,
@@ -21,6 +22,7 @@ export function ConversationLayout({
   children,
   input,
   inputDock,
+  inputHidden = false,
   moreMenu,
   scrollRef,
 }: {
@@ -29,6 +31,9 @@ export function ConversationLayout({
   // 贴在输入框上方的一块内容（比如问卷）。有内容时，一块浅灰托盘把它和输入框包在一起。
   // 传进来时从输入框上沿升起；改成不传（null）时先收回去再消失，调用方不用管动画。
   inputDock?: ReactNode
+  // 把输入框收起来：上方那块内容自己带了输入的地方、暂时用不到聊天输入框时用。
+  // 收起和回来都有过渡，托盘跟着只包住上方那块内容。
+  inputHidden?: boolean
   moreMenu: ReactNode
   scrollRef?: Ref<HTMLDivElement>
 }) {
@@ -37,6 +42,12 @@ export function ConversationLayout({
   // 输入框上方那块内容现在有多高。它盖在消息列表上面，所以消息列表底部要多留出这么多，
   // 不然最后几条消息滚不到它上面来。没有内容时是 0。
   const [dockHeight, setDockHeight] = useState(0)
+  const inputWrapRef = useRef<HTMLDivElement>(null)
+  const inputBoxRef = useRef<HTMLDivElement>(null)
+  // 输入框现在被收起了多少（它本来的高度减去眼下露出来的高度）。没收起时是 0。
+  // 消息列表底部给输入框留的位置要减掉这么多，不然输入框收起后最后一条消息下面会空出一大截。
+  // 收起、回来的过渡中它是连续变化的，消息不会跳。
+  const [inputHiddenHeight, setInputHiddenHeight] = useState(0)
   const hasDock = inputDock != null && inputDock !== false
   // 最近一次传进来的内容。inputDock 变空之后，还要靠它把收起的动画播完，播完再丢掉。
   const [retainedDock, setRetainedDock] = useState<ReactNode>(null)
@@ -55,6 +66,21 @@ export function ConversationLayout({
     observer.observe(dock)
     return () => observer.disconnect()
   }, [])
+
+  useLayoutEffect(() => {
+    const wrap = inputWrapRef.current
+    const box = inputBoxRef.current
+    if (!wrap || !box) return undefined
+    const observer = new ResizeObserver(() =>
+      setInputHiddenHeight(Math.max(0, box.offsetHeight - wrap.offsetHeight))
+    )
+    observer.observe(wrap)
+    observer.observe(box)
+    return () => observer.disconnect()
+  }, [])
+
+  // 消息列表底部在平时的 10rem 之外还要多留（或少留）多少。
+  const extraBottom = dockHeight - inputHiddenHeight
 
   // 内容出现时从输入框上沿升起来，撤掉时收回去。
   useLayoutEffect(() => {
@@ -131,8 +157,8 @@ export function ConversationLayout({
           <div
             className="mx-auto flex min-h-full w-full max-w-(--conversation-width) flex-col pb-40"
             style={
-              dockHeight > 0
-                ? { paddingBottom: `calc(10rem + ${dockHeight}px)` }
+              extraBottom !== 0
+                ? { paddingBottom: `calc(10rem + ${extraBottom}px)` }
                 : undefined
             }
           >
@@ -158,7 +184,21 @@ export function ConversationLayout({
               <div ref={dockRef} inert={!hasDock} className="relative overflow-hidden">
                 {shownDock}
               </div>
-              <ConversationInput {...input} className="relative w-full" />
+              {/* 输入框收起时高度压到 0（网格行从 1fr 到 0fr），不卸载：里面写了一半的字还在。 */}
+              <div
+                ref={inputWrapRef}
+                inert={inputHidden}
+                className={cn(
+                  'relative grid transition-[grid-template-rows,opacity] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none',
+                  inputHidden ? 'grid-rows-[0fr] opacity-0' : 'grid-rows-[1fr]'
+                )}
+              >
+                <div className="min-h-0 overflow-hidden">
+                  <div ref={inputBoxRef}>
+                    <ConversationInput {...input} className="relative w-full" />
+                  </div>
+                </div>
+              </div>
             </div>
           </div>
           {/* The mask fills the transparent corners at the bottom of the input. */}

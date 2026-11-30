@@ -1,4 +1,4 @@
-import { type KeyboardEvent } from 'react'
+import { type KeyboardEvent, type ReactNode } from 'react'
 import { ArrowUp, Square } from 'lucide-react'
 import { InputAddMenu } from '@/components/InputAddMenu'
 import { Button } from '@/components/ui/button'
@@ -22,6 +22,8 @@ export function ConversationInput({
   onSend,
   onStop,
   placeholder = 'Ask anything about this lesson...',
+  sendLabel,
+  toolbarStart,
 }: {
   className?: string
   value: string
@@ -31,6 +33,11 @@ export function ConversationInput({
   onStop: () => void
   // 输入框里的提示文字。输入框临时另有用途时换掉它，比如上方有问卷、发来的文字会记成回答。
   placeholder?: string
+  // 发送按钮上的字。不传是一枚向上箭头的圆按钮；传了就换成带字的胶囊按钮，
+  // 用在「发出去」不是发一条消息的时候（比如填入一条问卷回答）。
+  sendLabel?: string
+  // 左下角放什么。不传是加号菜单；传了就换成它，传 null 是什么都不放。
+  toolbarStart?: ReactNode
 }) {
   const hasContent = value.trim().length > 0
 
@@ -76,34 +83,49 @@ export function ConversationInput({
             'flex items-center gap-2'
           )}
         >
-          <InputAddMenu
-            contextLabel="Include conversation context"
-            menuAlignOffset={CONVERSATION_ADD_MENU_ALIGN_OFFSET}
-            referenceLabel="Reference conversation"
-          />
+          {toolbarStart === undefined ? (
+            <InputAddMenu
+              contextLabel="Include conversation context"
+              menuAlignOffset={CONVERSATION_ADD_MENU_ALIGN_OFFSET}
+              referenceLabel="Reference conversation"
+            />
+          ) : (
+            toolbarStart
+          )}
         </div>
 
         <div className="mb-[-4px] ml-auto mr-[-4px]">
-          <Button
-            type="button"
-            variant="default"
-            size="icon"
-            disabled={!isStreaming && !hasContent}
-            onClick={isStreaming ? onStop : submit}
-            className={cn(
-              'rounded-full transition-colors',
-              isStreaming || hasContent
-                ? 'bg-zinc-900 text-white hover:bg-zinc-800'
-                : 'bg-zinc-200 text-zinc-400 cursor-default'
-            )}
-            aria-label={isStreaming ? 'Stop generating' : 'Send message'}
-          >
-            {isStreaming ? (
-              <Square className="size-[13px] fill-current" />
-            ) : (
-              <ArrowUp className="size-[18px]" />
-            )}
-          </Button>
+          {sendLabel !== undefined && !isStreaming ? (
+            <button
+              type="button"
+              disabled={!hasContent}
+              onClick={submit}
+              className="inline-flex h-9 items-center rounded-full bg-zinc-900 px-3.5 text-[14px] text-white outline-none transition-colors hover:bg-zinc-800 focus-visible:ring-2 focus-visible:ring-zinc-300 focus-visible:ring-offset-2 disabled:bg-zinc-200 disabled:text-zinc-400"
+            >
+              {sendLabel}
+            </button>
+          ) : (
+            <Button
+              type="button"
+              variant="default"
+              size="icon"
+              disabled={!isStreaming && !hasContent}
+              onClick={isStreaming ? onStop : submit}
+              className={cn(
+                'rounded-full transition-colors',
+                isStreaming || hasContent
+                  ? 'bg-zinc-900 text-white hover:bg-zinc-800'
+                  : 'bg-zinc-200 text-zinc-400 cursor-default'
+              )}
+              aria-label={isStreaming ? 'Stop generating' : 'Send message'}
+            >
+              {isStreaming ? (
+                <Square className="size-[13px] fill-current" />
+              ) : (
+                <ArrowUp className="size-[18px]" />
+              )}
+            </Button>
+          )}
         </div>
       </div>
     </div>
