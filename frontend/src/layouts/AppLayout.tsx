@@ -17,6 +17,7 @@ import { SidebarItem } from '@/components/SidebarItem'
 import { SidebarMoreMenu } from '@/components/SidebarMoreMenu'
 import { SidebarSection } from '@/components/SidebarSection'
 import { useConversationsQuery } from '@/features/conversation/conversationApi'
+import { useCoursesQuery } from '@/features/course'
 import { CreateProjectDialog } from '@/features/project/CreateProjectDialog'
 import { useProjectsQuery } from '@/features/project/projectApi'
 
@@ -38,6 +39,7 @@ export function AppLayout() {
   const [isScrolledFromTop, setIsScrolledFromTop] = useState(false)
   const [createProjectOpen, setCreateProjectOpen] = useState(false)
   const conversationsQuery = useConversationsQuery()
+  const coursesQuery = useCoursesQuery()
   const projectsQuery = useProjectsQuery()
   const projects = projectsQuery.data ?? []
   // 图标统一 FolderOpen（后端不下发图标）
@@ -105,6 +107,30 @@ export function AppLayout() {
                 getHref={(item) => `/project/${item.id}`}
               />
             </>
+          )}
+        </SidebarSection>
+
+        {/* 课程：没建完的写用户说的那句话，建完的写课程名；点进去回到这门课的建课页。 */}
+        <SidebarSection
+          title="Courses"
+          forceClosed={coursesQuery.isPending}
+          showLine={false}
+        >
+          {coursesQuery.isPending ? (
+            <div className="flex flex-col gap-2 px-3 py-1.5">
+              <Skeleton className="h-5 w-full" />
+              <Skeleton className="h-5 w-4/5" />
+            </div>
+          ) : coursesQuery.isError ? (
+            <p className="px-3 py-1.5 text-sm text-zinc-400">加载失败</p>
+          ) : (
+            (coursesQuery.data ?? []).map((course) => (
+              <SidebarItem
+                key={course.id}
+                label={course.name ?? course.originalRequest}
+                to={`/courses/${course.id}/build`}
+              />
+            ))
           )}
         </SidebarSection>
 

@@ -26,35 +26,35 @@ export function OutlineCard({ children }: { children: ReactNode }) {
   )
 }
 
-const GENERATING_TITLE_PREFIX: Record<Exclude<OutlinePhase, 'ready'>, string> = {
-  mapping: '正在梳理知识地图：',
-  scheduling: '正在编排课表：',
+const GENERATING_TITLE: Record<Exclude<OutlinePhase, 'ready'>, string> = {
+  mapping: '正在梳理知识地图',
+  scheduling: '正在编排课表',
 }
 
 /**
  * 卡片标题。生成中：转圈 + 当前步骤 + 课程名（读屏读到转圈时说的是当前步骤）；
- * 就绪后是「您的课程已就绪：课程名」。
+ * 就绪后是「您的课程已就绪：课程名」。课程名要到课表排好才有，没有时只写当前步骤。
  */
 export function OutlineTitle({
   phase,
   title,
 }: {
   phase: OutlinePhase
-  title: string
+  title: string | null
 }) {
   return (
     <h3 className="flex items-start gap-2 text-[19.5px] font-semibold leading-7 tracking-tight text-zinc-900">
       {phase !== 'ready' ? (
         <span className="flex h-7 w-5 shrink-0 translate-y-[1px] items-center justify-center">
           <Spinner
-            aria-label={GENERATING_TITLE_PREFIX[phase]}
+            aria-label={GENERATING_TITLE[phase]}
             className="size-[17px] text-zinc-900"
           />
         </span>
       ) : null}
       <span className="min-w-0">
-        {phase === 'ready' ? '您的课程已就绪：' : GENERATING_TITLE_PREFIX[phase]}
-        {title}
+        {phase === 'ready' ? '您的课程已就绪' : GENERATING_TITLE[phase]}
+        {title ? `：${title}` : null}
       </span>
     </h3>
   )
@@ -62,17 +62,21 @@ export function OutlineTitle({
 
 /**
  * 底部操作栏：左侧「编辑」，右侧「取消 / 确认」。生成中编辑与确认禁用，只留取消。
+ * 不传 `onEdit` 就没有「编辑」（这一版后端不能修改）。
  * `start` 是放视图切换按钮的插槽，排在「编辑」左边。
+ * `confirming`：点了「确认」，还在等结果。
  */
 export function OutlineFooter({
   phase,
   start,
+  confirming = false,
   onEdit,
   onCancel,
   onConfirm,
 }: {
   phase: OutlinePhase
   start?: ReactNode
+  confirming?: boolean
   onEdit?: () => void
   onCancel?: () => void
   onConfirm?: () => void
@@ -83,15 +87,17 @@ export function OutlineFooter({
     <div className="-mx-1 -mb-1 mt-auto flex items-center justify-between gap-4 pt-4">
       <div className="flex items-center gap-2">
         {start}
-        <Button
-          type="button"
-          variant="outline"
-          disabled={generating}
-          className={outlineSecondaryButtonClassName}
-          onClick={onEdit}
-        >
-          编辑
-        </Button>
+        {onEdit ? (
+          <Button
+            type="button"
+            variant="outline"
+            disabled={generating}
+            className={outlineSecondaryButtonClassName}
+            onClick={onEdit}
+          >
+            编辑
+          </Button>
+        ) : null}
       </div>
       <div className="flex items-center gap-2">
         {generating ? (
@@ -106,11 +112,11 @@ export function OutlineFooter({
         ) : null}
         <Button
           type="button"
-          disabled={generating}
+          disabled={generating || confirming}
           className={outlinePrimaryButtonClassName}
           onClick={onConfirm}
         >
-          确认
+          {confirming ? '确认中…' : '确认'}
         </Button>
       </div>
     </div>

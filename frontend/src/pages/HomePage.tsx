@@ -3,7 +3,11 @@ import { isSameDay, startOfDay } from 'date-fns'
 import { useNavigate } from 'react-router-dom'
 
 import { ActionChip } from '@/components/ActionChip'
-import { HomeComposer } from '@/features/home/composer/HomeComposer'
+import type { CourseBuildStartInput } from '@/features/coursePlanner'
+import {
+  HomeComposer,
+  type HomeComposerMessage,
+} from '@/features/home/composer/HomeComposer'
 import { HomeUserMenu } from '@/features/home/HomeUserMenu'
 import { getScheduleTasks } from '@/features/schedule/getScheduleTasks'
 import { composerAttachmentLibrary, composerSpaces } from '@/mock/homeComposer'
@@ -26,10 +30,21 @@ export function HomePage() {
     [today]
   )
 
-  // 首页发送 → 进入新会话态的 chat 页并自动发出这条消息，
+  // 课程模式：进入建课页，由它把这句话和课程设置交给后端开始建课；
+  // requestId 让刷新、重试时重发的还是同一门课。
+  // 聊天模式：进入新会话态的 chat 页并自动发出这条消息，
   // 对话创建（采纳预生成 id）由 chat 页的流式链路完成。
-  // 自由课程的建课流程还没有接上：在那之前两种模式都只发送文字。
-  const handleSend = (text: string) => {
+  const handleSend = ({ mode, text, volume, schedule }: HomeComposerMessage) => {
+    if (mode === 'course') {
+      const start: CourseBuildStartInput = {
+        text,
+        volume,
+        schedule,
+        requestId: crypto.randomUUID(),
+      }
+      navigate('/courses/new', { state: start })
+      return
+    }
     navigate('/chat', {
       state: {
         initialMessage: text,

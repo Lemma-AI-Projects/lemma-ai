@@ -4,6 +4,7 @@ import { RequireAuth } from '@/features/auth/RequireAuth'
 import { AppLayout } from '@/layouts/AppLayout'
 import { BoardSandboxPage } from '@/pages/BoardSandboxPage'
 import { ConversationPage } from '@/pages/ConversationPage'
+import { CourseBuildPage } from '@/pages/CourseBuildPage'
 import { CourseCenterPage } from '@/pages/CourseCenterPage'
 import { CourseDashboardPage } from '@/pages/CourseDashboardPage'
 import { CourseQuizSandboxPage } from '@/pages/CourseQuizSandboxPage'
@@ -62,6 +63,16 @@ const routes: RouteObject[] = [
             // /chat/{id}，同一路由避免 remount 杀死进行中的流
             path: 'chat/:id?',
             element: <ConversationPage />,
+          },
+          {
+            // 建课页：首页课程模式发送后先到 /courses/new，后端建好课后换成
+            // /courses/{id}/build。两条共用一个页面组件。
+            path: 'courses/new',
+            element: <CourseBuildPage />,
+          },
+          {
+            path: 'courses/:courseId/build',
+            element: <CourseBuildPage />,
           },
           {
             // [sandbox] 临时调试路由，开发完成后可连同沙盒页面整体移除。

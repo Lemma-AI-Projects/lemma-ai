@@ -75,12 +75,14 @@ function CommitButton({ onCommit }: { onCommit: () => void }) {
 // 只是文字的位置是一个输入框。没点进去时写着「其他」，点进去之后提示换成「写下你的回答」。
 export function QuestionnaireCustomRow({
   mark,
+  maxLength,
   onCommit,
   onTextChange,
   text,
   textareaRef,
 }: {
   mark: ReactNode
+  maxLength?: number
   onCommit: () => void
   onTextChange: (text: string) => void
   text: string
@@ -95,6 +97,7 @@ export function QuestionnaireCustomRow({
       <CustomTextarea
         ref={textareaRef}
         aria-label="其他回答"
+        maxLength={maxLength}
         placeholder={focused ? '写下你的回答' : '其他'}
         text={text}
         onTextChange={onTextChange}

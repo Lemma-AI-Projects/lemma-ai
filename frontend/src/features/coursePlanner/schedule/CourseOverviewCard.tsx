@@ -30,9 +30,11 @@ const VIEW_OPTIONS: { value: CardView; label: string; icon: LucideIcon }[] = [
  */
 function ViewSwitch({
   onValueChange,
+  options,
   value,
 }: {
   onValueChange: (value: CardView) => void
+  options: typeof VIEW_OPTIONS
   value: CardView
 }) {
   return (
@@ -41,7 +43,7 @@ function ViewSwitch({
       aria-label="视图"
       className="inline-flex h-[33px] items-center rounded-full bg-zinc-200/60 p-[3px] transition-opacity"
     >
-      {VIEW_OPTIONS.map(({ value: option, label, icon: Icon }) => (
+      {options.map(({ value: option, label, icon: Icon }) => (
         <button
           key={option}
           type="button"
@@ -78,31 +80,34 @@ const HIDDEN_PANE_CLASS_NAME = 'invisible absolute inset-x-0 top-0 h-0 overflow-
  * - 默认停在日程上：它是刚排出来的那一份。
  * - 三个视图不一样高，切换时卡片的高度平滑地过渡到新视图的高度。
  * - 三个视图都保持挂载：展开了哪些单元、地图拖到哪儿、点了哪一天，切走再切回来都还在。
+ * - 不排期的课没有日程：不传 `calendar`，卡片上只有知识地图和课表，默认停在课表上。
  */
 export function CourseOverviewCard({
   title,
   outline,
-  today,
-  plan,
-  schedule,
-  existingLoad,
+  calendar,
 }: {
   title: string
   outline: CourseOutline
-  today: Date
-  /** 排期计划：每周哪几天学、一共排多久。 */
-  plan: CourseSchedule
-  /** 排好的日程：每节课排在哪天。 */
-  schedule: CourseScheduleResult
-  /** 日程里已有的别的课。 */
-  existingLoad: ScheduleExistingLoad
+  calendar?: {
+    today: Date
+    /** 排期计划：每周哪几天学、一共排多久。 */
+    plan: CourseSchedule
+    /** 排好的日程：每节课排在哪天。 */
+    schedule: CourseScheduleResult
+    /** 日程里已有的别的课。 */
+    existingLoad: ScheduleExistingLoad
+  }
 }) {
   const index = useMemo(() => buildOutlineIndex(outline), [outline])
   const layout = useMemo(
     () => layoutKnowledgeMap(outline.knowledgePoints, outline.prerequisites),
     [outline]
   )
-  const [view, setView] = useState<CardView>('schedule')
+  const [view, setView] = useState<CardView>(calendar ? 'schedule' : 'syllabus')
+  const viewOptions = calendar
+    ? VIEW_OPTIONS
+    : VIEW_OPTIONS.filter((option) => option.value !== 'schedule')
 
   const pane = (paneView: CardView, content: ReactNode) => {
     const shown = view === paneView
@@ -131,21 +136,23 @@ export function CourseOverviewCard({
           />
         )}
         {pane('syllabus', <CourseOutlineTree chapters={outline.chapters} index={index} />)}
-        {pane(
-          'schedule',
-          <ScheduleCalendarView
-            plan={plan}
-            today={today}
-            schedule={schedule}
-            existingLoad={existingLoad}
-            index={index}
-          />
-        )}
+        {calendar
+          ? pane(
+              'schedule',
+              <ScheduleCalendarView
+                plan={calendar.plan}
+                today={calendar.today}
+                schedule={calendar.schedule}
+                existingLoad={calendar.existingLoad}
+                index={index}
+              />
+            )
+          : null}
       </AnimatedHeight>
 
       {/* 和「知识地图与课表」卡片底部按钮栏同样的位置和间距，这里只有视图切换，靠右。 */}
       <div className="-mx-1 -mb-1 mt-auto flex items-center justify-end pt-4">
-        <ViewSwitch value={view} onValueChange={setView} />
+        <ViewSwitch options={viewOptions} value={view} onValueChange={setView} />
       </div>
     </OutlineCard>
   )

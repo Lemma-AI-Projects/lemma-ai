@@ -1,15 +1,21 @@
 """HTTP-level guards of the course builder endpoints that need no database."""
 
 import uuid
-from datetime import date
+from datetime import UTC, date, datetime
 
 import pytest
 from fastapi.testclient import TestClient
 
 from core.security import CurrentUser, get_current_user
 from main import app
-from schemas.course_build import CourseScheduleOut
-from services.course_builder import ScheduleChoice, ScheduleView
+from schemas.course_build import BuildOut, CourseScheduleOut
+from services.course_builder import (
+    BuildView,
+    QuestionnaireView,
+    QuestionView,
+    ScheduleChoice,
+    ScheduleView,
+)
 from services.course_scheduling import LessonDate
 
 _USER = CurrentUser(id=uuid.UUID("11111111-1111-1111-1111-111111111111"), email=None)
@@ -86,6 +92,41 @@ def test_course_id_must_be_a_uuid(client: TestClient, tail: str) -> None:
 )
 def test_removed_endpoints_are_gone(method: str, url: str) -> None:
     assert TestClient(app).request(method, url).status_code in (404, 405)
+
+
+def test_build_view_on_the_wire() -> None:
+    course = uuid.uuid4()
+    question = QuestionView(id="r1-1", question="想学到什么程度？", options=["会做常规题", "能做难题"], answer="会做常规题")
+    view = BuildView(
+        course_id=course,
+        step="draw_map",
+        status="running",
+        error=None,
+        original_request="想预习高一物理",
+        name=None,
+        questionnaire=None,
+        submitted_rounds=[QuestionnaireView(round=1, questions=[question])],
+        updated_at=datetime(2026, 11, 30, 10, 0, tzinfo=UTC),
+    )
+    wire = BuildOut.model_validate(view.model_dump()).model_dump(mode="json", by_alias=True)
+    assert wire == {
+        "courseId": str(course),
+        "step": "draw_map",
+        "status": "running",
+        "error": None,
+        "originalRequest": "想预习高一物理",
+        "name": None,
+        "questionnaire": None,
+        "submittedRounds": [
+            {
+                "round": 1,
+                "questions": [
+                    {"id": "r1-1", "question": "想学到什么程度？", "options": ["会做常规题", "能做难题"], "answer": "会做常规题"}
+                ],
+            }
+        ],
+        "updatedAt": "2026-11-30T10:00:00Z",
+    }
 
 
 def test_schedule_view_on_the_wire() -> None:

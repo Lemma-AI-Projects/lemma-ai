@@ -129,3 +129,18 @@ def round_view(questionnaire: Questionnaire, round_number: int) -> Questionnaire
             for q in questions_of(questionnaire, round_number)
         ],
     )
+
+
+def submitted_rounds(questionnaire: Questionnaire, *, pairs_handed: bool) -> list[QuestionnaireView]:
+    """The rounds already submitted, in order, as the page shows them after
+    submitting. Round 2 counts as submitted once the pairs are in the course
+    library (pairs_handed). A round with no question is left out."""
+    submitted = [
+        (1, questionnaire.round1_submitted),
+        (2, pairs_handed and questionnaire.round2 is not None),
+    ]
+    return [
+        round_view(questionnaire, number)
+        for number, done in submitted
+        if done and questions_of(questionnaire, number)
+    ]

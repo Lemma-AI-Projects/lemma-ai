@@ -39,6 +39,12 @@ QA = replace(NOTHING, has_qa_pairs=True)
         (replace(NOTHING, round1_written=True, round1_submitted=True, round2_written=True), "answer_round2"),
         # round 1 with no question is submitted when written
         (replace(NOTHING, round1_written=True, round1_submitted=True), "followup"),
+        # the questionnaire stays after its pairs are handed over
+        (replace(QA, round1_written=True, round1_submitted=True, round2_written=True), "draw_map"),
+        (
+            replace(QA, round1_written=True, round1_submitted=True, round2_written=True, has_map=True, has_syllabus=True),
+            "review",
+        ),
     ],
 )
 def test_current_step(facts: Facts, step: str) -> None:

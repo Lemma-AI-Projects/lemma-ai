@@ -319,7 +319,19 @@ async def xiao_lin(client: AsyncClient, fake: FakeAI, user_id: uuid.UUID, create
     check(info.qa_pairs is not None and len(info.qa_pairs) == 8, f"8 qa pairs in the course library ({len(info.qa_pairs or [])})")
     expected_need = s.samples()["questionnaires"]["lin"]["need_text"]
     check(s.need_text(info.original_request, info.qa_pairs or []) == expected_need, "课程需求 equals the doc's sample")
-    check("questionnaire" not in await work_of(course_id), "questionnaire cleared in the same transaction")
+    check("questionnaire" in await work_of(course_id), "the questionnaire stays after its pairs are handed over")
+    build = response.json()
+    rounds = build["submittedRounds"]
+    check(
+        [r["round"] for r in rounds] == [1, 2]
+        and [q["answer"] for q in rounds[0]["questions"]] == [a for _, a in answers]
+        and [q["answer"] for q in rounds[1]["questions"]] == [a for _, a in answers2],
+        "build view: both submitted rounds with their answers",
+    )
+    check(
+        build["originalRequest"] == LIN_WORDS and build["name"] is None and build["questionnaire"] is None,
+        "build view: the original words, no name yet, no open round",
+    )
 
     queue_map_and_syllabus(fake)
     before = dict(fake.requests)
@@ -340,7 +352,8 @@ async def xiao_lin(client: AsyncClient, fake: FakeAI, user_id: uuid.UUID, create
         sorted((name_of[e.before], name_of[e.after]) for e in km.edges) == sorted(s.edges("checked")),
         "the stored edges are the doc's settled map",
     )
-    check(await work_of(course_id) == {}, "map draft cleared: work_json is empty")
+    work = await work_of(course_id)
+    check("map_draft" not in work and "questionnaire" in work, "map draft cleared, the questionnaire still there")
     rows = [r for r in fake.ledger if r["course_id"] == str(course_id)]
     check(
         [r["use_case"] for r in rows]
@@ -358,7 +371,15 @@ async def xiao_lin(client: AsyncClient, fake: FakeAI, user_id: uuid.UUID, create
     response = await client.post(f"/api/v1/courses/{course_id}/build/confirm")
     build = response.json()
     check(response.status_code == 200 and (build["step"], build["status"]) == ("done", "done"), f"confirm (with placing): 200, done ({time.monotonic() - started:.1f}s)")
-    check(set(build) == {"courseId", "step", "status", "error", "questionnaire", "updatedAt"}, "the build view has no schedule item any more")
+    check(
+        set(build)
+        == {"courseId", "step", "status", "error", "originalRequest", "name", "questionnaire", "submittedRounds", "updatedAt"},
+        "the build view's fields (no schedule item)",
+    )
+    check(
+        build["name"] == s.samples()["syllabus"]["name"] and len(build["submittedRounds"]) == 2,
+        "done: the course name, both rounds still shown",
+    )
     check(await course_tasks(user_id, course_id) == 7, "7 tasks in the schedule")
     days = await task_days(user_id, course_id)
     view = (await client.get(f"/api/v1/courses/{course_id}/schedule")).json()
@@ -395,6 +416,7 @@ async def no_round1(client: AsyncClient, fake: FakeAI, created: list[uuid.UUID])
     check(await LAUNCH.drain() == ["answer_round2"], "one run: intake then followup, stops at round 2")
     build = (await client.get(f"/api/v1/courses/{course_id}/build")).json()
     check(build["step"] == "answer_round2" and build["questionnaire"]["round"] == 2, "GET build: round 2")
+    check(build["submittedRounds"] == [], "round 1 had no question: no submitted round shown")
     return course_id
 
 

@@ -183,7 +183,11 @@ function MultipleChoiceOptions({
 // 问卷展开时用不到聊天输入框，页面要把它收起来（对话布局的 inputHidden）。
 // 面板自己不带底色，也不管升起和收起的动画：外面由对话布局（inputDock）用浅灰托盘
 // 把它包起来，并负责它出现、消失时的动效。
+//
+// 交给后端的问卷（建课）：`requireAllAnswered` 时每道题都答了才能「提交」；
+// `submitting` 时按钮变灰、写「提交中…」；`submitError` 是交卷失败时按钮左边的一句话。
 export function ConversationQuestionnaireDock({
+  customMaxLength,
   customText,
   draft,
   index,
@@ -194,7 +198,12 @@ export function ConversationQuestionnaireDock({
   onMinimize,
   onSubmit,
   questions,
+  requireAllAnswered = false,
+  submitError,
+  submitting = false,
 }: {
+  // 「其他」那一行最多写多少字。
+  customMaxLength?: number
   customText: string
   draft: QuestionnaireDraft
   index: number
@@ -205,6 +214,9 @@ export function ConversationQuestionnaireDock({
   onMinimize: () => void
   onSubmit: () => void
   questions: QuestionnaireQuestion[]
+  requireAllAnswered?: boolean
+  submitError?: string | null
+  submitting?: boolean
 }) {
   const titleId = useId()
   const rootRef = useRef<HTMLElement>(null)
@@ -222,9 +234,15 @@ export function ConversationQuestionnaireDock({
     pendingAnswer !== '' && !(multiple && answers.includes(pendingAnswer))
   // 单选题在翻题之前不需要按钮；多选题和最后一题右下角有一个。
   const hasFooter = multiple || isLast
-  const canProceed =
-    hasPending ||
-    (isLast ? countAnsweredQuestions(questions, draft) > 0 : answers.length > 0)
+  // 每道题都有回答了：写了还没填入的那句话算这道题的回答。
+  const allAnswered = questions.every(
+    (item) =>
+      getQuestionAnswers(draft, item).length > 0 || (item.id === question.id && hasPending)
+  )
+  const canSubmit = requireAllAnswered
+    ? allAnswered
+    : hasPending || countAnsweredQuestions(questions, draft) > 0
+  const canProceed = isLast ? canSubmit && !submitting : hasPending || answers.length > 0
 
   // 把正在写的那句话填入：记成这道题的回答，「其他」那一行清空。
   const commitCustom = () => {
@@ -427,6 +445,7 @@ export function ConversationQuestionnaireDock({
               {/* 「其他」：排在所有选项（和已经填入的回答）后面，直接在这一行里写。 */}
               <QuestionnaireCustomRow
                 textareaRef={customInputRef}
+                maxLength={customMaxLength}
                 text={customText}
                 onTextChange={onCustomTextChange}
                 onCommit={commitCustom}
@@ -452,14 +471,19 @@ export function ConversationQuestionnaireDock({
             </div>
 
             {hasFooter && (
-              <div className="flex justify-end px-2.5 pt-2">
+              <div className="flex items-center justify-end gap-3 px-2.5 pt-2">
+                {isLast && submitError ? (
+                  <p role="alert" className="min-w-0 text-[13px] leading-5 text-destructive">
+                    {submitError}
+                  </p>
+                ) : null}
                 <button
                   type="button"
                   disabled={!canProceed}
                   onClick={handleProceed}
                   className="inline-flex h-[33px] shrink-0 items-center rounded-full bg-zinc-950 px-3.5 text-[14px] text-white outline-none transition-colors hover:bg-zinc-800 focus-visible:ring-2 focus-visible:ring-zinc-300 focus-visible:ring-offset-2 focus-visible:ring-offset-zinc-100 disabled:bg-zinc-200 disabled:text-zinc-400"
                 >
-                  {isLast ? '提交' : '下一题'}
+                  {isLast ? (submitting ? '提交中…' : '提交') : '下一题'}
                 </button>
               </div>
             )}

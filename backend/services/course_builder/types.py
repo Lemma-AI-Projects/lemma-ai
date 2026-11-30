@@ -93,8 +93,10 @@ class Questionnaire(BaseModel):
 
 
 class Work(BaseModel):
-    """Intermediate data the course library does not keep. Each key is
-    cleared in the transaction that hands its content to the library."""
+    """Intermediate data the course library does not keep. The questionnaire
+    stays after its pairs are handed to the library: the page shows the
+    submitted rounds from it. The map draft is cleared in the transaction
+    that writes the map."""
 
     questionnaire: Questionnaire | None = None
     map_draft: KnowledgeMapInput | None = None  # 图一, passed the structure check
@@ -167,7 +169,10 @@ class BuildView(BaseModel):
     step: BuildStep
     status: BuildStatus
     error: BuildError | None
+    original_request: str  # 原话
+    name: str | None  # 课程名; None until the syllabus is written
     questionnaire: QuestionnaireView | None  # only on the two answering steps
+    submitted_rounds: list[QuestionnaireView]  # rounds already submitted, in order
     updated_at: datetime
 
 

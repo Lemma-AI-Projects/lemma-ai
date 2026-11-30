@@ -93,7 +93,10 @@ class BuildOut(_Wire):
     ]
     status: Literal["running", "waiting_user", "failed", "done"]
     error: BuildErrorOut | None
+    original_request: str  # 原话
+    name: str | None  # 课程名; null until the syllabus is written
     questionnaire: QuestionnaireOut | None  # only on the two answering steps
+    submitted_rounds: list[QuestionnaireOut]  # rounds already submitted, in order; a round with no question is left out
     updated_at: datetime
 
 

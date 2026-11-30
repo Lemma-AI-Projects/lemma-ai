@@ -58,9 +58,20 @@ const MODE_COPY: Record<ComposerMode, { placeholder: string; inputLabel: string 
   },
 }
 
+// 原话最多多少字，和后端 POST /courses 的上限一致。
+const COURSE_TEXT_MAX_LENGTH = 2000
+
+// 发送时交出去的东西。课程模式下体量和排期交给建课；聊天模式只用文字。
+export interface HomeComposerMessage {
+  mode: ComposerMode
+  text: string
+  volume: CourseVolume
+  schedule: CourseSchedule
+}
+
 // 首页输入框：上方一条肩线（今日 + 模式）；下面一整块浅灰托盘从四周包住输入卡，
 // 课程设置胶囊（体量、排期、空间）排在托盘底部。
-// 自由课程的建课流程接上之前，课程设置和附上的资料只保存在本地状态，发送时只交出文字。
+// 学习空间和附上的资料后端还不收，只保存在本地状态，发送时不交出去。
 export function HomeComposer({
   attachmentLibrary,
   className,
@@ -71,7 +82,7 @@ export function HomeComposer({
   // 用户在平台里可以附到对话上的资料（课程、练习、日程、知识库）。
   attachmentLibrary: ComposerAttachmentLibrary
   className?: string
-  onSend: (text: string) => void
+  onSend: (message: HomeComposerMessage) => void
   // 可以把课程放进去的学习空间。
   spaces: ComposerSpace[]
   // 今天的任务，左上角的「今日」入口用。
@@ -110,7 +121,7 @@ export function HomeComposer({
     if (!trimmed) {
       return
     }
-    onSend(trimmed)
+    onSend({ mode, text: trimmed, volume, schedule })
     setText('')
     setAttachments([])
   }
@@ -138,6 +149,7 @@ export function HomeComposer({
             aria-label={MODE_COPY[mode].inputLabel}
             placeholder={MODE_COPY[mode].placeholder}
             rows={1}
+            maxLength={mode === 'course' ? COURSE_TEXT_MAX_LENGTH : undefined}
             value={text}
             onChange={(event) => setText(event.target.value)}
             onKeyDown={handleKeyDown}

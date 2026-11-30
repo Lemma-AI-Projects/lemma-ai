@@ -11,7 +11,12 @@ from datetime import date
 import pytest
 
 from services.course_builder import cross_check, map_checks, questionnaire, settings, syllabus_checks, texts
-from services.course_builder.types import AnswerInput, RulingAnswer, ScheduleChoice
+from services.course_builder.types import (
+    AnswerInput,
+    Questionnaire,
+    RulingAnswer,
+    ScheduleChoice,
+)
 from services.course_scheduling import PlanInput
 from services.product_params import COURSE_BUILDER
 from tests.course_builder import samples as s
@@ -108,6 +113,40 @@ def test_round1_with_no_question_counts_as_submitted() -> None:
     intake.questions = []
     q = questionnaire.from_intake(intake)
     assert q.round1_submitted and q.round1 == []
+
+
+def _answered(who: str, q: Questionnaire, round_number: int) -> Questionnaire:
+    table = "② 第一轮" if round_number == 1 else "④ 第二轮"
+    answers = [
+        AnswerInput(question_id=f"r{round_number}-{i}", answer=r["answer"])
+        for i, r in enumerate(s.rows(who, table), start=1)
+    ]
+    return questionnaire.with_answers(q, round_number, answers)
+
+
+def test_submitted_rounds_as_the_page_shows_them() -> None:
+    q = _answered("lin", questionnaire.from_intake(s.intake_output("lin")), 1)
+    assert questionnaire.submitted_rounds(q, pairs_handed=False) == []
+
+    q = q.model_copy(update={"round1_submitted": True})
+    rounds = questionnaire.submitted_rounds(q, pairs_handed=False)
+    assert [r.round for r in rounds] == [1]
+    assert [x.answer for x in rounds[0].questions] == [r["answer"] for r in s.rows("lin", "② 第一轮")]
+    assert rounds[0].questions[0].options == s.rows("lin", "② 第一轮")[0]["options"]
+
+    q = _answered("lin", questionnaire.with_round2(q, s.followup_output("lin")), 2)
+    assert [r.round for r in questionnaire.submitted_rounds(q, pairs_handed=False)] == [1]
+    rounds = questionnaire.submitted_rounds(q, pairs_handed=True)
+    assert [r.round for r in rounds] == [1, 2]
+    assert [x.id for x in rounds[1].questions] == ["r2-1"]
+
+
+def test_submitted_rounds_leave_out_a_round_with_no_question() -> None:
+    intake = s.intake_output("lin")
+    intake.questions = []
+    q = questionnaire.with_round2(questionnaire.from_intake(intake), s.followup_output("lin"))
+    q = _answered("lin", q, 2)
+    assert [r.round for r in questionnaire.submitted_rounds(q, pairs_handed=True)] == [2]
 
 
 def test_own_answer_is_kept_whole_and_blank_clears() -> None:

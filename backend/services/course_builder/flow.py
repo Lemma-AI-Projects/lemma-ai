@@ -126,7 +126,8 @@ async def get_build(db: AsyncSession, *, user_id: uuid.UUID, course_id: uuid.UUI
         raise CourseLibraryError(COURSE_NOT_FOUND)
     course = await _course(db, user_id=user_id, course_id=course_id)
 
-    step = current_step(facts_of(course, row.work))
+    facts = facts_of(course, row.work)
+    step = current_step(facts)
     status, code = page_status(step, row.run, now=row.now)
     error = None
     if code is not None:
@@ -141,7 +142,12 @@ async def get_build(db: AsyncSession, *, user_id: uuid.UUID, course_id: uuid.UUI
         step=step,
         status=status,
         error=error,
+        original_request=course.original_request,
+        name=course.name,
         questionnaire=view,
+        submitted_rounds=(
+            questionnaire.submitted_rounds(q, pairs_handed=facts.has_qa_pairs) if q is not None else []
+        ),
         updated_at=row.updated_at,
     )
 
@@ -159,9 +165,9 @@ async def save_answers(
     """Save answers of one round (a later save of a question replaces the
     earlier one); with submit, every question must be answered and the next
     AI step starts. Submitting round 2 hands every pair to the course
-    library (写入问答对) in the same transaction and clears the
-    questionnaire. The first submit wins; any later save or submit of that
-    round is round_already_submitted."""
+    library (写入问答对) in the same transaction; the questionnaire stays, so
+    the page can show the submitted rounds. The first submit wins; any later
+    save or submit of that round is round_already_submitted."""
     expected = "answer_round1" if round_number == 1 else "answer_round2"
     run_id: uuid.UUID | None = None
     async with transaction(db):
@@ -188,7 +194,6 @@ async def save_answers(
                 await course_library.write_qa_pairs(
                     db, user_id=user_id, course_id=course_id, qa_pairs=questionnaire.qa_pairs(q)
                 )
-                work = work.model_copy(update={"questionnaire": None})
             run_id = uuid.uuid4()
             await store.start_run(db, course_id=course_id, run_id=run_id, lease_s=LEASE_S)
         await store.save_work(db, course_id=course_id, work=work)

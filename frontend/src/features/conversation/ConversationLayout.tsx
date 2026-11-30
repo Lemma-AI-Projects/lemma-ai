@@ -25,6 +25,7 @@ export function ConversationLayout({
   inputHidden = false,
   moreMenu,
   scrollRef,
+  showShare = true,
 }: {
   children: ReactNode
   input: Omit<ComponentProps<typeof ConversationInput>, 'className'>
@@ -36,6 +37,8 @@ export function ConversationLayout({
   inputHidden?: boolean
   moreMenu: ReactNode
   scrollRef?: Ref<HTMLDivElement>
+  // 右上角的分享按钮。建课页不是对话，没有可分享的东西。
+  showShare?: boolean
 }) {
   const dockRef = useRef<HTMLDivElement>(null)
   const trayRef = useRef<HTMLDivElement>(null)
@@ -142,13 +145,15 @@ export function ConversationLayout({
   return (
     <div className="relative flex h-full flex-col rounded-md border border-zinc-200/80 bg-zinc-50 [--conversation-width:44rem]">
       <div className="absolute right-3.75 top-3.75 z-10 flex items-center gap-2.75">
-        <Button
-          variant="outline"
-          aria-label="Share conversation"
-          className="size-[34px] rounded-full bg-transparent p-0 hover:bg-muted"
-        >
-          <Share2 className="size-4" />
-        </Button>
+        {showShare && (
+          <Button
+            variant="outline"
+            aria-label="Share conversation"
+            className="size-[34px] rounded-full bg-transparent p-0 hover:bg-muted"
+          >
+            <Share2 className="size-4" />
+          </Button>
+        )}
         {moreMenu}
       </div>
 

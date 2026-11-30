@@ -1,18 +1,30 @@
 import { Dialog as DialogPrimitive } from 'radix-ui'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
+import { shortenRequest } from './shortenRequest'
+
+// 有名字的课写课程名；课表写完之前还没有名字，写用户说的那句话。
+function describeDeletion(courseTitle: string | null, originalRequest: string | undefined) {
+  if (courseTitle) {
+    return `将删除《${courseTitle}》的全部内容。此操作不可撤销。`
+  }
+  return `将删除「${shortenRequest(originalRequest ?? '')}」这门课的全部内容。此操作不可撤销。`
+}
 
 export function DeleteCourseDialog({
   open,
   onOpenChange,
   courseTitle,
+  originalRequest,
   onConfirm,
   isPending = false,
   isError = false,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
-  courseTitle: string
+  courseTitle: string | null
+  /** 没有课程名时用。 */
+  originalRequest?: string
   onConfirm: () => void
   isPending?: boolean
   isError?: boolean
@@ -32,7 +44,7 @@ export function DeleteCourseDialog({
               删除课程
             </DialogPrimitive.Title>
             <DialogPrimitive.Description className="mt-2 text-sm leading-6 text-muted-foreground">
-              将删除《{courseTitle}》的全部章节与学习点。此操作不可撤销。
+              {describeDeletion(courseTitle, originalRequest)}
             </DialogPrimitive.Description>
             {isError && (
               <p className="mt-3 text-xs text-destructive">删除失败，请重试</p>
