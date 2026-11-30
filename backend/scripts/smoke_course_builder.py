@@ -793,8 +793,9 @@ async def real_smoke(client: AsyncClient, user_id: uuid.UUID, created: list[uuid
             print(f"       {row.use_case}: success={row.success} {row.latency_ms}ms tokens={row.total_tokens} model={row.actual_model or row.route_model} {row.error_type or ''}")
         check(len(ledger) >= len([c for c in meter.calls if c["outcome"] == "ok"]), "every successful call has its ledger row")
         check(all(c["pool_at_start"] == 0 for c in meter.calls), "no pooled connection checked out when a call started")
-        slow = [c for c in meter.calls if c["use_case"] in ("course_map_draw", "course_map_redraw", "course_syllabus") and c["seconds"] > 60]
-        check(not slow, f"draw / redraw / syllabus each answered within 60 s ({[(c['use_case'], c['seconds']) for c in slow]})")
+        limits = {u.value: routes_for(u)[0].timeout_s for u in AIUseCase if u.value.startswith("course_")}
+        slow = [c for c in meter.calls if c["seconds"] > limits[c["use_case"]]]
+        check(not slow, f"every call answered within its route's timeout ({[(c['use_case'], c['seconds'], limits[c['use_case']]) for c in slow]})")
     finally:
         report["calls"] = meter.calls
         report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2, default=str), "utf-8")

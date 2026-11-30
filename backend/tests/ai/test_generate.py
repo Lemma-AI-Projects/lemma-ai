@@ -211,11 +211,17 @@ def test_default_routes_cover_every_course_use_case_and_keep_text_chat(monkeypat
         assert timeouts == {
             AIUseCase.COURSE_INTAKE: 30,
             AIUseCase.COURSE_FOLLOWUP: 30,
-            AIUseCase.COURSE_MAP_DRAW: 60,
-            AIUseCase.COURSE_MAP_REDRAW: 60,
-            AIUseCase.COURSE_MAP_RULING: 30,
-            AIUseCase.COURSE_SYLLABUS: 60,
+            AIUseCase.COURSE_MAP_DRAW: 240,
+            AIUseCase.COURSE_MAP_REDRAW: 240,
+            AIUseCase.COURSE_MAP_RULING: 120,
+            AIUseCase.COURSE_SYLLABUS: 240,
         }
+        # The map and the syllabus think harder; the questionnaire and chat don't.
+        hard = {AIUseCase.COURSE_MAP_DRAW, AIUseCase.COURSE_MAP_REDRAW, AIUseCase.COURSE_MAP_RULING, AIUseCase.COURSE_SYLLABUS}
+        for use_case in [*course, AIUseCase.TEXT_CHAT]:
+            primary, backup = routes_for(use_case)
+            assert primary.extra == ({"reasoning_effort": "high"} if use_case in hard else {})
+            assert backup.extra == ({"reasoning": {"effort": "high"}} if use_case in hard else {})
     finally:
         get_routes.cache_clear()
 
@@ -230,6 +236,6 @@ def test_env_override_replaces_only_the_named_use_case(monkeypatch):
     get_routes.cache_clear()
     try:
         assert [(r.model, r.timeout_s) for r in routes_for(AIUseCase.TEXT_CHAT)] == [("x/y", 12)]
-        assert routes_for(AIUseCase.COURSE_SYLLABUS)[0].timeout_s == 60
+        assert routes_for(AIUseCase.COURSE_SYLLABUS)[0].timeout_s == 240
     finally:
         get_routes.cache_clear()

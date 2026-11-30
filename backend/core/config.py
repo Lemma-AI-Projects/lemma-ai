@@ -8,7 +8,12 @@ _CHAT_MODELS = ("gemini-3.1-flash-lite", "google/gemini-2.5-flash")
 _COURSE_MODELS = ("deepseek-v4.1-flash-1017", "deepseek/deepseek-v4.1-flash-1017")
 
 
-def _default_chain(timeout_s: int, models: tuple[str, str]) -> list[dict[str, object]]:
+def _default_chain(
+    timeout_s: int, models: tuple[str, str], *, effort: str | None = None
+) -> list[dict[str, object]]:
+    """AiHubMix first, OpenRouter as backup. `effort` asks the model to think
+    harder (or less); each platform takes it under its own name
+    (ai/model_factory.py reads these from the route's `extra`)."""
     aihubmix_model, openrouter_model = models
     return [
         {
@@ -17,6 +22,7 @@ def _default_chain(timeout_s: int, models: tuple[str, str]) -> list[dict[str, ob
             "model": aihubmix_model,
             "priority": 0,
             "timeout_s": timeout_s,
+            "extra": {"reasoning_effort": effort} if effort else {},
         },
         {
             "platform": "openrouter",
@@ -24,6 +30,7 @@ def _default_chain(timeout_s: int, models: tuple[str, str]) -> list[dict[str, ob
             "model": openrouter_model,
             "priority": 1,
             "timeout_s": timeout_s,
+            "extra": {"reasoning": {"effort": effort}} if effort else {},
         },
     ]
 
@@ -32,16 +39,22 @@ def _default_chain(timeout_s: int, models: tuple[str, str]) -> list[dict[str, ob
 # per use case, lower priority wins). AI_ROUTES_JSON overrides it per use case
 # (a use case it names is replaced whole; the others keep these defaults).
 # Schema and validation live in ai/config.py.
-# 建课: drawing the map, redrawing edges and arranging the syllabus produce
-# long structured answers in one non-streamed call, hence the longer timeout.
+# 建课: the knowledge map (drawing, redrawing edges, ruling the gaps) and the
+# syllabus are where a wrong answer costs most, so those four calls ask for
+# high thinking effort. They are long structured answers in one non-streamed
+# call: measured 2026-11-30 at the default effort, 50-90 s each (ruling about
+# 20-60 s), most of it thinking — hence the long timeouts, with room for the
+# higher effort. The timeout is per HTTP attempt; the HTTP layer retries once,
+# so one request may take up to twice this. AI_CALL_LIMIT_S and LEASE_S in
+# services/course_builder/runner.py follow the longest one.
 DEFAULT_AI_ROUTES: dict[str, list[dict[str, object]]] = {
     "text_chat": _default_chain(30, _CHAT_MODELS),
     "course_intake": _default_chain(30, _COURSE_MODELS),
     "course_followup": _default_chain(30, _COURSE_MODELS),
-    "course_map_draw": _default_chain(60, _COURSE_MODELS),
-    "course_map_redraw": _default_chain(60, _COURSE_MODELS),
-    "course_map_ruling": _default_chain(30, _COURSE_MODELS),
-    "course_syllabus": _default_chain(60, _COURSE_MODELS),
+    "course_map_draw": _default_chain(240, _COURSE_MODELS, effort="high"),
+    "course_map_redraw": _default_chain(240, _COURSE_MODELS, effort="high"),
+    "course_map_ruling": _default_chain(120, _COURSE_MODELS, effort="high"),
+    "course_syllabus": _default_chain(240, _COURSE_MODELS, effort="high"),
 }
 
 

@@ -6,19 +6,21 @@ import {
   sugiyama,
   type GraphNode,
 } from 'd3-dag'
+import { curveBumpY, line } from 'd3-shape'
 
 import type { OutlineKnowledgePoint, OutlinePrerequisite } from './types'
 
-// 知识地图的布局：前置在上、后学在下，箭头一律向下。
+// 知识地图的布局：前置在上、后学在下，箭头一律向下。节点放哪、连线怎么走、曲线怎么画，
+// 都交给开源库，这里不自己算。
 //
-// 交给 d3-dag 的 Sugiyama 分层布局：单纯形法分层（总边长最短）、两层扫描减少交叉，
-// 横坐标用 coordQuad——一个二次规划，同时惩罚连线偏离竖直和连线在途经点处的弯折，
-// 跨层的长边因此是一道平滑的弧，而不是在每一层左右摆动；宽度也和手写布局相当，
-// 放得进 36rem 的卡片（同样的数据 dagre 要宽近一倍）。
+// 节点和走线：d3-dag 的 Sugiyama 分层布局。单纯形法分层（总边长最短）、两层扫描减少
+// 交叉，横坐标用 coordQuad——一个二次规划，同时惩罚连线偏离竖直和连线在途经点处的
+// 弯折；宽度放得进 36rem 的卡片（同样的数据 dagre 要宽近一倍）。跨层的长边在中间
+// 每一层的途经点也由它定，位置原样使用。
 //
-// 连线：竖直离开节点，在层与层之间的空白里用一道竖向 S 弯转向，穿过中间层时
-// 沿着为它预留的走线位置竖直通过，最后竖直落到目标节点上，箭头正对节点。长边的
-// 途经点会被拉直对齐，整条线是「一道弯 → 一段竖直线 → 一道弯」。
+// 曲线：d3-shape 的 curveBumpY，依次穿过 d3-dag 给的各个点。每个点处切线都竖直：
+// 竖直离开节点，在层与层之间的空白里转一道 S 弯，竖直穿过中间层，最后竖直落到
+// 目标节点上，箭头正对节点。
 // 不与任何节点相连的知识点不进布局，单独排在图的下方。
 
 const NODE_HEIGHT = 28
@@ -27,10 +29,6 @@ const LAYER_GAP = 52
 const LABEL_FONT_SIZE = 12.5
 const LABEL_PADDING_X = 11
 const LEARNED_MARK_WIDTH = 16
-/** 转弯处控制柄长度，占这一段竖向距离的比例；0.5 是常见的竖向连线形状。 */
-const LINK_HANDLE = 0.5
-/** 拉直途经点时，两条连线之间至少隔开的距离。 */
-const PASS_SPACING = 10
 /** 出入端口按另一端的方向在节点上下沿错开的程度，避免从一个点扫帚状散开。 */
 const PORT_SPREAD = 0.18
 /** 端口离节点左右两端（圆角）的最小距离。 */
@@ -89,93 +87,11 @@ function measureNodeWidth(point: OutlineKnowledgePoint): number {
   )
 }
 
-/**
- * 依次连接各点的曲线（自上而下，y 递增），每个点处切线都竖直：相邻两点 x 相同时是
- * 一段直线，不同时是一道竖向 S 弯（控制柄各取这段高度的一半，和常见的竖向连线
- * 同一种形状）。调用方保证转弯只发生在层与层之间的空白里。
- */
-function curvePath(points: Point[]): string {
-  let path = `M ${round(points[0].x)} ${round(points[0].y)}`
-  for (let index = 1; index < points.length; index += 1) {
-    const from = points[index - 1]
-    const to = points[index]
-    if (Math.abs(to.x - from.x) < 0.5) {
-      path += ` L ${round(to.x)} ${round(to.y)}`
-      continue
-    }
-    const handle = (to.y - from.y) * LINK_HANDLE
-    path +=
-      ` C ${round(from.x)} ${round(from.y + handle)},` +
-      ` ${round(to.x)} ${round(to.y - handle)},` +
-      ` ${round(to.x)} ${round(to.y)}`
-  }
-  return path
-}
-
-interface LayerItem {
-  /** 节点的左右边界；途经点是宽度为 0 的一个点。 */
-  left: number
-  right: number
-  /** 途经点所属的连线与序号，节点为 null。 */
-  pass: { route: Point[]; index: number } | null
-}
-
-/**
- * 把长边的途经点拉直：每个途经点尽量对齐上一层的途经点，只要不越过同一层的
- * 其他节点或连线、也不贴得太近。拉直后长边是「一道弯 → 一段竖直线 → 一道弯」，
- * 不会在中间几层左右小幅摆动。
- */
-function straightenPasses(
-  routes: Point[][],
-  nodeCenters: Iterable<{ center: Point; width: number }>
-) {
-  const layers = new Map<number, LayerItem[]>()
-  const layerOf = (y: number) => {
-    const key = Math.round(y)
-    const list = layers.get(key) ?? []
-    layers.set(key, list)
-    return list
-  }
-  for (const { center, width } of nodeCenters) {
-    layerOf(center.y).push({
-      left: center.x - width / 2,
-      right: center.x + width / 2,
-      pass: null,
-    })
-  }
-  for (const route of routes) {
-    for (let index = 1; index < route.length - 1; index += 1) {
-      layerOf(route[index].y).push({
-        left: route[index].x,
-        right: route[index].x,
-        pass: { route, index },
-      })
-    }
-  }
-
-  for (const route of routes) {
-    for (let index = 2; index < route.length - 1; index += 1) {
-      const point = route[index]
-      const target = route[index - 1].x
-      const items = layers.get(Math.round(point.y)) ?? []
-      const self = items.find(
-        (item) => item.pass?.route === route && item.pass.index === index
-      )
-      if (!self) continue
-      const low = Math.min(point.x, target)
-      const high = Math.max(point.x, target)
-      const blocked = items.some((item) => {
-        if (item === self) return false
-        const clearance = item.pass ? PASS_SPACING : NODE_GAP
-        return item.right + clearance > low && item.left - clearance < high
-      })
-      if (blocked) continue
-      point.x = target
-      self.left = target
-      self.right = target
-    }
-  }
-}
+// 连线的曲线生成器：d3-shape 的 curveBumpY，穿过给它的每个点，每个点处切线竖直。
+const linkPath = line<Point>()
+  .x((point) => round(point.x))
+  .y((point) => round(point.y))
+  .curve(curveBumpY)
 
 /** 节点上沿 / 下沿的端口：朝另一端的方向偏一点，但不进左右两端的圆角。 */
 function portX(centerX: number, width: number, towardX: number): number {
@@ -242,10 +158,6 @@ export function layoutKnowledgeMap(
         link.points.map(([x, y]) => ({ x, y }))
       )
     }
-    straightenPasses(
-      [...routes.values()],
-      [...centerById].map(([id, center]) => ({ center, width: widthById.get(id) ?? 0 }))
-    )
   }
 
   // 孤立知识点：排在图的下方，一行放不下就换行。
@@ -308,13 +220,9 @@ export function layoutKnowledgeMap(
     )
     const startY = source.y + NODE_HEIGHT / 2
     const endY = target.y - NODE_HEIGHT / 2 - ARROW_INSET
-    // 途经点所在的那一层里竖直穿过（上沿进、下沿出），转弯只发生在层与层之间的
-    // 空白里，曲线不会擦到同一层的节点。
-    const passes = via.flatMap((point) => [
-      { x: point.x, y: point.y - NODE_HEIGHT / 2 },
-      { x: point.x, y: point.y + NODE_HEIGHT / 2 },
-    ])
-    const path = curvePath([{ x: startX, y: startY }, ...passes, { x: endX, y: endY }])
+    // 起点和终点换成节点下沿、上沿的端口；中间的途经点原样用 d3-dag 给的。
+    const path =
+      linkPath([{ x: startX, y: startY }, ...via, { x: endX, y: endY }]) ?? ''
     return { id, from: edge.from, to: edge.to, path }
   })
 

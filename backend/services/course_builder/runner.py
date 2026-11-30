@@ -40,9 +40,11 @@ logger = logging.getLogger("lemma.course_builder.runner")
 # Infrastructure constants. One AI call (redos and platform fallback
 # included) may take at most AI_CALL_LIMIT_S; the lease is renewed before
 # every call and outlasts one call plus its write, so a dead task shows as
-# stalled after at most LEASE_S.
-AI_CALL_LIMIT_S = 240.0
-LEASE_S = 300.0
+# stalled after at most LEASE_S. The limit is four times the longest route
+# timeout (240 s, core/config.py): two HTTP attempts on each of two
+# platforms, or two full rounds on one. Change them together.
+AI_CALL_LIMIT_S = 960.0
+LEASE_S = 1020.0
 
 RANGES = COURSE_BUILDER.volume_point_ranges
 
