@@ -2,7 +2,7 @@ import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { addMonths, format, isSameDay, isSameMonth, startOfMonth } from 'date-fns'
 import { ChevronLeft, ChevronRight } from 'lucide-react'
 
-import { dayKey } from '@/features/schedule/getScheduleTasks'
+import { dayKey } from '@/archive/schedule/features/schedule/getScheduleTasks'
 import { cn } from '@/lib/utils'
 import { CalendarIconButton, CalendarTaskMark } from './CalendarParts'
 import { CALENDAR_TODAY_NUMBER_CLASS_NAME } from './calendarStyles'

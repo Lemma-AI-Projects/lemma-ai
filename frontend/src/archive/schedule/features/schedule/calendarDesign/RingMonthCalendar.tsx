@@ -11,7 +11,7 @@ import { ChevronLeft, ChevronRight } from 'lucide-react'
 import { Tooltip as TooltipPrimitive } from 'radix-ui'
 
 import { CircularProgress } from '@/components/CircularProgress'
-import { dayKey } from '@/features/schedule/getScheduleTasks'
+import { dayKey } from '@/archive/schedule/features/schedule/getScheduleTasks'
 import { cn } from '@/lib/utils'
 import {
   CalendarIconButton,

@@ -9,7 +9,7 @@ import {
 } from 'date-fns'
 import { zhCN } from 'date-fns/locale'
 
-import { dayKey } from '@/features/schedule/getScheduleTasks'
+import { dayKey } from '@/archive/schedule/features/schedule/getScheduleTasks'
 
 export interface CalendarCourse {
   id: string

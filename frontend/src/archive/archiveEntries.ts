@@ -26,4 +26,15 @@ export const ARCHIVE_ENTRIES: ArchiveEntry[] = [
       }))
     ),
   },
+  {
+    id: 'schedule',
+    title: '日程',
+    archivedOn: '2026-11-30',
+    formerRoute: '/sandbox/schedule',
+    Page: lazy(() =>
+      import('./schedule/pages/ScheduleSandboxPage').then((module) => ({
+        default: module.ScheduleSandboxPage,
+      }))
+    ),
+  },
 ]

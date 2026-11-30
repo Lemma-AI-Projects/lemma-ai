@@ -3,7 +3,7 @@ import { addDays, isBefore, isSameDay, startOfDay, startOfWeek } from 'date-fns'
 import type {
   CalendarCourse,
   CalendarTask,
-} from '@/features/schedule/calendarDesign/calendarTasks'
+} from '@/archive/schedule/features/schedule/calendarDesign/calendarTasks'
 
 // 日程 Sandbox 用的示例数据：日历还没有接后端。
 //

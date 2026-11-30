@@ -4,8 +4,7 @@ import { addMonths, format, isSameDay, isSameMonth, startOfMonth } from 'date-fn
 import { cn } from '@/lib/utils'
 import { dayKey } from '../getScheduleTasks'
 import { NO_TASKS, useCalendarFilters, useFilteredTasksByDay } from './calendarFilters'
-import { CalendarFrame, type CalendarLayout } from './CalendarFrame'
-import { type CalendarHeadingLook } from './CalendarMonthHeading'
+import { CalendarFrame } from './CalendarFrame'
 import {
   CALENDAR_MONTH_GRID_MAX_HEIGHT,
   calendarTileClassName,
@@ -30,25 +29,19 @@ import {
 const RING_VIEW_SIZE = 48
 const RING_STROKE_WIDTH = 3
 
-// 日历方案「日环月历 5」到「日环月历 15」（同一套格子，外框不同）：格子里不写任务名，每天一圈分段的进度环，鼠标停一下浮出这天的任务。
+// 日程页右侧的月历：格子里不写任务名，每天一圈分段的进度环，鼠标停一下浮出这天的任务。
 //
-// - 外框由 `layout` 决定（见 CalendarFrame）。
-//   课程和「做完没有」都是两枚筛选胶囊。
+// - 年份、月份栏、两枚筛选胶囊（哪门课、做完没有）在外框里，见 CalendarFrame。
 // - 每一天是一块浅灰的圆角片，片与片之间留一道缝；悬停和选中都只是底色深一档。
 //   固定排六周，片差不多到正方形就不再长高：翻月时片的大小和位置不变，也不会被拉成竖长条。
 // - 今天是数字下面一个小圆点。
 // - 筛了课程或者「做完没有」之后，圆环只画留下来的任务，没有的日子圆环消失、数字变浅。
 export function ScheduleRingMonthCalendar({
-  heading,
-  layout = 'rail',
   onSelectDate,
   selectedDate,
   tasksByDay,
   today,
-}: ScheduleCalendarProps & {
-  heading?: CalendarHeadingLook
-  layout?: CalendarLayout
-}) {
+}: ScheduleCalendarProps) {
   const [month, setMonthStart] = useFollowSelectedDate(selectedDate, startOfMonth)
   const weeks = useMemo(() => getMonthWeeks(month), [month])
   const courses = useMemo(() => summarizeCourses(tasksByDay, month), [tasksByDay, month])
@@ -58,8 +51,6 @@ export function ScheduleRingMonthCalendar({
   return (
     <CalendarDayPeekProvider>
       <CalendarFrame
-        layout={layout}
-        heading={heading}
         month={month}
         today={today}
         tasksByDay={tasksByDay}
@@ -128,7 +119,6 @@ export function ScheduleRingMonthCalendar({
                             <CalendarDayNumber
                               day={day}
                               isToday={isToday}
-                              todayStyle="plain"
                               className={cn(
                                 'text-[16px] transition-colors',
                                 isToday

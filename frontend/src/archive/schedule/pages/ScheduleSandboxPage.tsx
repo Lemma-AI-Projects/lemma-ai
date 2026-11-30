@@ -2,38 +2,38 @@ import { useMemo, useState } from 'react'
 import { isSameDay, startOfDay } from 'date-fns'
 
 import { SandboxVariantSwitch } from '@/components/SandboxVariantSwitch'
-import { type CalendarLayout } from '@/features/schedule/calendar/CalendarFrame'
-import { type CalendarYearAccess } from '@/features/schedule/calendar/CalendarLevelFrame'
-import { type CalendarHeadingLook } from '@/features/schedule/calendar/CalendarMonthHeading'
-import { type CalendarNavigation } from '@/features/schedule/calendar/CalendarNavFrame'
+import { type CalendarLayout } from '@/archive/schedule/features/schedule/calendar/CalendarFrame'
+import { type CalendarYearAccess } from '@/archive/schedule/features/schedule/calendar/CalendarLevelFrame'
+import { type CalendarHeadingLook } from '@/archive/schedule/features/schedule/calendar/CalendarMonthHeading'
+import { type CalendarNavigation } from '@/archive/schedule/features/schedule/calendar/CalendarNavFrame'
 import {
   type CalendarYearFieldLook,
   type CalendarYearLook,
   type CalendarYearQuietLook,
-} from '@/features/schedule/calendar/CalendarYearPickFrame'
-import { type CalendarReach } from '@/features/schedule/calendar/CalendarZoomFrame'
-import { type CalendarCourseEntry } from '@/features/schedule/calendar/courseEntry/calendarCourseEntry'
+} from '@/archive/schedule/features/schedule/calendar/CalendarYearPickFrame'
+import { type CalendarReach } from '@/archive/schedule/features/schedule/calendar/CalendarZoomFrame'
+import { type CalendarCourseEntry } from '@/archive/schedule/features/schedule/calendar/courseEntry/calendarCourseEntry'
 import {
   ScheduleCalendar,
   type ScheduleCalendarVariant,
-} from '@/features/schedule/calendar/ScheduleCalendar'
-import { groupCalendarTasksByDay } from '@/features/schedule/calendarDesign/calendarTasks'
+} from '@/archive/schedule/features/schedule/calendar/ScheduleCalendar'
+import { groupCalendarTasksByDay } from '@/archive/schedule/features/schedule/calendarDesign/calendarTasks'
 import {
   DesignScheduleCalendar,
   type DesignCalendarVariant,
-} from '@/features/schedule/calendarDesign/DesignScheduleCalendar'
-import { type RingMonthMark } from '@/features/schedule/calendarDesign/RingMonthCalendar'
+} from '@/archive/schedule/features/schedule/calendarDesign/DesignScheduleCalendar'
+import { type RingMonthMark } from '@/archive/schedule/features/schedule/calendarDesign/RingMonthCalendar'
 import {
   dayKey,
   findNextTasks,
   getScheduleTasks,
   groupTasksByDay,
-} from '@/features/schedule/getScheduleTasks'
-import { type ScheduleDayDoneLook } from '@/features/schedule/ScheduleDayDone'
-import { type ScheduleDayEmptyLook } from '@/features/schedule/ScheduleDayEmpty'
-import { ScheduleDayPanel } from '@/features/schedule/ScheduleDayPanel'
+} from '@/archive/schedule/features/schedule/getScheduleTasks'
+import { type ScheduleDayDoneLook } from '@/archive/schedule/features/schedule/ScheduleDayDone'
+import { type ScheduleDayEmptyLook } from '@/archive/schedule/features/schedule/ScheduleDayEmpty'
+import { ScheduleDayPanel } from '@/archive/schedule/features/schedule/ScheduleDayPanel'
 import { cn } from '@/lib/utils'
-import { getScheduleCalendarSample } from '@/mock/scheduleCalendar'
+import { getScheduleCalendarSample } from '@/archive/schedule/mock/scheduleCalendar'
 
 // 两批候选方案共用一个选中项：
 // - first：features/schedule/calendar 里的，用日程页现有的任务数据；

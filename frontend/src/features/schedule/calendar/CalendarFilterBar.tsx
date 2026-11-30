@@ -11,18 +11,13 @@ const STATUS_OPTIONS: CalendarFilterOption<TaskStatusFilter>[] = [
 
 // 顶栏里的两枚筛选胶囊：哪门课、做完没有。
 // 课程菜单里每门课前面的小圆环，是这门课这个月做完了多少。
-// `keepStatusWhole`：地方不够时只截短课程的名字，「做完没有」那一枚不压窄（它的字本来就短）。
-// `plainWhenApplied`：选了具体的一项之后，胶囊的样子和没筛时一样（见 CalendarFilterMenu）。
+// 地方不够时只截短课程的名字，「做完没有」那一枚不压窄（它的字本来就短）。
 export function CalendarFilterBar({
   courses,
   filters,
-  keepStatusWhole = false,
-  plainWhenApplied = false,
 }: {
   courses: CourseSummary[]
   filters: CalendarFilters
-  keepStatusWhole?: boolean
-  plainWhenApplied?: boolean
 }) {
   const courseOptions: CalendarFilterOption<string | null>[] = [
     {
@@ -42,7 +37,6 @@ export function CalendarFilterBar({
       <CalendarFilterMenu
         label="Course"
         menuClassName="max-w-80"
-        plainWhenApplied={plainWhenApplied}
         options={courseOptions}
         value={filters.selectedCourse}
         onPreview={filters.previewCourse}
@@ -51,8 +45,7 @@ export function CalendarFilterBar({
       <CalendarFilterMenu
         label="Status"
         menuClassName="min-w-36"
-        plainWhenApplied={plainWhenApplied}
-        triggerClassName={keepStatusWhole ? 'shrink-0' : undefined}
+        triggerClassName="shrink-0"
         options={STATUS_OPTIONS}
         value={filters.selectedStatus}
         onPreview={filters.previewStatus}

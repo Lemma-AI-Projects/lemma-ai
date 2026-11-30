@@ -1,4 +1,5 @@
-import type { ScheduleEvent } from '@/mock/scheduleEvents'
+// [档案] 更早的周视图留下的文件：存档时已经没有任何页面在用，日程档案页里也看不到它。原样保存，只多了这一行说明。
+import type { ScheduleEvent } from '@/archive/schedule/mock/scheduleEvents'
 import { getEventHeight, getEventTop } from './scheduleUtils'
 
 const colorMap: Record<string, string> = {

@@ -1,39 +1,30 @@
 import { format } from 'date-fns'
-import { CircleCheckBig, Ellipsis, Plus } from 'lucide-react'
+import { CircleCheckBig, Ellipsis } from 'lucide-react'
 
 import { CircularProgress } from '@/components/CircularProgress'
 import { Button } from '@/components/ui/button'
 import { dayKey, type ScheduleTask } from './getScheduleTasks'
-import { ScheduleDayDone, type ScheduleDayDoneLook } from './ScheduleDayDone'
-import { ScheduleDayEmpty, type ScheduleDayEmptyLook } from './ScheduleDayEmpty'
+import { ScheduleDayDone } from './ScheduleDayDone'
+import { ScheduleDayEmpty } from './ScheduleDayEmpty'
 import { TaskCard } from './TaskCard'
 
-/** 左栏：所选日期的任务列表。日历只画节奏，任务名都在这里读。 */
+/**
+ * 左栏：所选日期的任务列表。日历只画节奏，任务名都在这里读。
+ * 回到今天的入口在月历的月份栏最下面，这里的标题后面不再放。
+ */
 export function ScheduleDayPanel({
   date,
-  doneState = 'plain',
-  emptyState = 'plain',
-  hideAddTask = false,
   isToday,
   nextTasks,
   tasks,
-  onBackToToday,
   onSelectDate,
 }: {
   date: Date
-  // 这一天的任务都做完了时长什么样（见 ScheduleDayDone）。
-  doneState?: ScheduleDayDoneLook
-  // 这一天没有任务时长什么样（见 ScheduleDayEmpty）。
-  emptyState?: ScheduleDayEmptyLook
-  // 标题栏右边不放加号。
-  hideAddTask?: boolean
   isToday: boolean
-  // 这一天之后最近的一个有任务的日子里的任务，空状态里用。
-  nextTasks?: readonly ScheduleTask[] | null
+  // 这一天之后最近的一个有任务的日子里的任务；没有是 null。这一天没有任务时用。
+  nextTasks: readonly ScheduleTask[] | null
   tasks: readonly ScheduleTask[]
-  // 不传就不在标题后面放「Today」（回到今天的入口在别处时）。
-  onBackToToday?: () => void
-  onSelectDate?: (date: Date) => void
+  onSelectDate: (date: Date) => void
 }) {
   const done = tasks.reduce((sum, task) => sum + task.progress.completed, 0)
   const total = tasks.reduce((sum, task) => sum + task.progress.total, 0)
@@ -64,23 +55,8 @@ export function ScheduleDayPanel({
           <span className="truncate text-sm font-medium">
             {isToday ? 'Today' : format(date, 'EEE, MMM d')}
           </span>
-          {!isToday && onBackToToday ? (
-            <Button
-              variant="ghost"
-              size="xs"
-              className="ml-1 h-6 rounded-full px-2 text-xs font-normal text-zinc-500"
-              onClick={onBackToToday}
-            >
-              Today
-            </Button>
-          ) : null}
         </div>
         <div className="flex items-center">
-          {!hideAddTask && (
-            <Button variant="ghost" size="icon-xs" aria-label="Add task">
-              <Plus className="size-4" />
-            </Button>
-          )}
           <Button variant="ghost" size="icon-xs" aria-label="More options">
             <Ellipsis className="size-4" />
           </Button>
@@ -88,15 +64,10 @@ export function ScheduleDayPanel({
       </div>
       <div className="scrollbar-hidden mt-2 flex flex-1 flex-col gap-3 overflow-y-auto">
         {tasks.length === 0 ? (
-          <ScheduleDayEmpty
-            date={date}
-            look={emptyState}
-            nextTasks={nextTasks}
-            onSelectDate={onSelectDate}
-          />
+          <ScheduleDayEmpty date={date} nextTasks={nextTasks} onSelectDate={onSelectDate} />
         ) : allDone ? (
           // 换一天就重建：收起来的卡片不会带着「摊开了」的状态到另一天。
-          <ScheduleDayDone key={dayKey(date)} look={doneState} tasks={tasks} cards={cards} />
+          <ScheduleDayDone key={dayKey(date)} tasks={tasks} cards={cards} />
         ) : (
           cards
         )}

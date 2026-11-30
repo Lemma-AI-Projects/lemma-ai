@@ -1,3 +1,4 @@
+// [档案] 更早的周视图留下的文件：存档时已经没有任何页面在用，日程档案页里也看不到它。原样保存，只多了这一行说明。
 import { format, isToday } from 'date-fns'
 import { cn } from '@/lib/utils'
 import { TIME_LABEL_WIDTH } from './scheduleUtils'

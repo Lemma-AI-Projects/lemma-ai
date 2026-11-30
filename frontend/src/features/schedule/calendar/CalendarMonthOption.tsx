@@ -4,8 +4,7 @@ import { CircularProgress } from '@/components/CircularProgress'
 import { cn } from '@/lib/utils'
 import { tallyPercent, type TaskTally } from './scheduleCalendarShared'
 
-// 一个月的按钮：左边是月份的名字，右边一个小圆环（这个月做完了多少，没有安排就不画）。
-// 月份栏里的一行、月份面板里的一格，用的都是它，所以两处看上去是同一种东西。
+// 月份栏里的一行：左边是月份的名字，右边一个小圆环（这个月做完了多少，没有安排就不画）。
 //
 // - 正在看的那个月垫一层浅灰；
 // - 今天所在的那个月，字深一档、加粗一档；

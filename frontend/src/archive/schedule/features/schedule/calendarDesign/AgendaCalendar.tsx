@@ -8,7 +8,7 @@ import {
   startOfMonth,
 } from 'date-fns'
 
-import { dayKey } from '@/features/schedule/getScheduleTasks'
+import { dayKey } from '@/archive/schedule/features/schedule/getScheduleTasks'
 import { cn } from '@/lib/utils'
 import { CalendarTaskMark, CalendarTodayButton } from './CalendarParts'
 import { CALENDAR_TODAY_NUMBER_CLASS_NAME } from './calendarStyles'
