@@ -6,31 +6,20 @@ import { Spinner } from '@/components/ui/spinner'
 import { cn } from '@/lib/utils'
 import type { OutlineKnowledgePoint, OutlinePhase } from './types'
 
-// 三套方案共用的卡片零件。卡片壳与底部按钮的尺寸照抄 ConversationToolShell，
-// 选定方案并入对话卡片时两边自然收敛成一份。
+// 建课的两张卡片（知识地图与课表、一门课的全貌）共用的零件。
 
 const actionButtonClassName =
   'h-[33px] rounded-full px-[12.5px] text-[14px] font-normal'
 export const outlineSecondaryButtonClassName = `${actionButtonClassName} border-zinc-300 bg-transparent text-zinc-800 hover:bg-zinc-100 hover:text-zinc-950`
-export const outlinePrimaryButtonClassName = `${actionButtonClassName} bg-zinc-950 text-white hover:bg-zinc-800`
+const outlinePrimaryButtonClassName = `${actionButtonClassName} bg-zinc-950 text-white hover:bg-zinc-800`
 
-export type OutlineView = 'map' | 'schedule'
-
-export function OutlineCard({
-  children,
-  className,
-}: {
-  children: ReactNode
-  className?: string
-}) {
+/** 卡片的壳：对话里一张 36rem 宽的描边卡片。 */
+export function OutlineCard({ children }: { children: ReactNode }) {
   return (
     <div
       data-slot="conversation-tool-shell"
       translate="no"
-      className={cn(
-        'flex w-full max-w-[36rem] flex-col overflow-hidden rounded-2xl border border-zinc-200/80 bg-transparent px-5 py-5',
-        className
-      )}
+      className="flex w-full max-w-[36rem] flex-col overflow-hidden rounded-2xl border border-zinc-200/80 bg-transparent px-5 py-5"
     >
       {children}
     </div>
@@ -43,29 +32,9 @@ const GENERATING_TITLE_PREFIX: Record<Exclude<OutlinePhase, 'ready'>, string> = 
 }
 
 /**
- * 卡片标题。进行中时前面有个转圈，`busyLabel` 是读屏读到转圈时说的话。
- * 「知识地图与课表」和「排日程」的卡片共用。
+ * 卡片标题。生成中：转圈 + 当前步骤 + 课程名（读屏读到转圈时说的是当前步骤）；
+ * 就绪后是「您的课程已就绪：课程名」。
  */
-export function OutlineHeading({
-  busyLabel,
-  children,
-}: {
-  busyLabel?: string
-  children: ReactNode
-}) {
-  return (
-    <h3 className="flex items-start gap-2 text-[19.5px] font-semibold leading-7 tracking-tight text-zinc-900">
-      {busyLabel !== undefined ? (
-        <span className="flex h-7 w-5 shrink-0 translate-y-[1px] items-center justify-center">
-          <Spinner aria-label={busyLabel} className="size-[17px] text-zinc-900" />
-        </span>
-      ) : null}
-      <span className="min-w-0">{children}</span>
-    </h3>
-  )
-}
-
-/** 生成中：转圈 + 当前步骤 + 课程名；就绪后与现有「已就绪」卡片的标题一致。 */
 export function OutlineTitle({
   phase,
   title,
@@ -74,18 +43,26 @@ export function OutlineTitle({
   title: string
 }) {
   return (
-    <OutlineHeading
-      busyLabel={phase !== 'ready' ? GENERATING_TITLE_PREFIX[phase] : undefined}
-    >
-      {phase === 'ready' ? '您的课程已就绪：' : GENERATING_TITLE_PREFIX[phase]}
-      {title}
-    </OutlineHeading>
+    <h3 className="flex items-start gap-2 text-[19.5px] font-semibold leading-7 tracking-tight text-zinc-900">
+      {phase !== 'ready' ? (
+        <span className="flex h-7 w-5 shrink-0 translate-y-[1px] items-center justify-center">
+          <Spinner
+            aria-label={GENERATING_TITLE_PREFIX[phase]}
+            className="size-[17px] text-zinc-900"
+          />
+        </span>
+      ) : null}
+      <span className="min-w-0">
+        {phase === 'ready' ? '您的课程已就绪：' : GENERATING_TITLE_PREFIX[phase]}
+        {title}
+      </span>
+    </h3>
   )
 }
 
 /**
  * 底部操作栏：左侧「编辑」，右侧「取消 / 确认」。生成中编辑与确认禁用，只留取消。
- * `start` 是方案 A 放视图切换按钮的插槽，排在「编辑」左边。
+ * `start` 是放视图切换按钮的插槽，排在「编辑」左边。
  */
 export function OutlineFooter({
   phase,
@@ -145,19 +122,11 @@ const HEIGHT_TRANSITION =
   'transition-[grid-template-rows,opacity] duration-300 ease-[cubic-bezier(0.4,0,0.2,1)] motion-reduce:transition-none'
 
 /** 用 grid 行高做的折叠：不需要量高度，收起时内容不可聚焦。 */
-export function Collapse({
-  open,
-  children,
-  className,
-}: {
-  open: boolean
-  children: ReactNode
-  className?: string
-}) {
+export function Collapse({ open, children }: { open: boolean; children: ReactNode }) {
   return (
     <div
       inert={!open}
-      className={cn('grid', HEIGHT_TRANSITION, className)}
+      className={cn('grid', HEIGHT_TRANSITION)}
       style={{ gridTemplateRows: open ? '1fr' : '0fr', opacity: open ? 1 : 0 }}
     >
       <div className="min-h-0 overflow-hidden">{children}</div>
@@ -170,19 +139,12 @@ export function Collapse({
  * 与 Collapse 同一套 grid 行高做法，两者同时发生（上一个单元收起、下一个单元长出）
  * 也不会互相打架。
  */
-export function Reveal({
-  children,
-  className,
-}: {
-  children: ReactNode
-  className?: string
-}) {
+export function Reveal({ children }: { children: ReactNode }) {
   return (
     <div
       className={cn(
         'grid grid-rows-[1fr] opacity-100 starting:grid-rows-[0fr] starting:opacity-0',
-        HEIGHT_TRANSITION,
-        className
+        HEIGHT_TRANSITION
       )}
     >
       <div className="min-h-0 overflow-hidden">{children}</div>
@@ -191,37 +153,20 @@ export function Reveal({
 }
 
 /** 「已在其他课学过」的轻标记：一个浅灰的小对勾，课表与知识地图共用。 */
-export function LearnedMark({ className }: { className?: string }) {
+export function LearnedMark() {
   return (
-    <CircleCheck
-      aria-hidden
-      strokeWidth={2}
-      className={cn('size-3 shrink-0 text-zinc-400', className)}
-    />
+    <CircleCheck aria-hidden strokeWidth={2} className="size-3 shrink-0 text-zinc-400" />
   )
 }
 
 /** 知识点胶囊，沿用搜索结果胶囊的尺寸。 */
-export function KnowledgePointChip({
-  point,
-  highlighted = false,
-  className,
-}: {
-  point: OutlineKnowledgePoint
-  /** 与知识地图联动时的高亮，与地图上的节点同一种样子。 */
-  highlighted?: boolean
-  className?: string
-}) {
+export function KnowledgePointChip({ point }: { point: OutlineKnowledgePoint }) {
   return (
     <span
       title={point.learnedIn ? `已在《${point.learnedIn}》学过` : undefined}
       className={cn(
-        'inline-flex h-[22px] max-w-full items-center gap-1 rounded-full px-2 text-[12px] font-medium',
-        point.learnedIn && 'pl-1.5',
-        highlighted
-          ? 'bg-white text-zinc-950 ring-1 ring-inset ring-zinc-900'
-          : cn('bg-zinc-100', point.learnedIn ? 'text-zinc-500' : 'text-zinc-700'),
-        className
+        'inline-flex h-[22px] max-w-full items-center gap-1 rounded-full bg-zinc-100 px-2 text-[12px] font-medium',
+        point.learnedIn ? 'pl-1.5 text-zinc-500' : 'text-zinc-700'
       )}
     >
       {point.learnedIn ? <LearnedMark /> : null}

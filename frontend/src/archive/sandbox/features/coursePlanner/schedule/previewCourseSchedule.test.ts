@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
 
-import type { CourseSchedule } from '@/features/home'
-import { courseOutlineSample } from '@/mock/courseOutlineSample'
-import { getCourseScheduleSampleLoad } from '@/mock/courseScheduleSample'
+import type { CourseSchedule } from '@/archive/sandbox/features/home'
+import { courseOutlineSample } from '@/archive/sandbox/mock/courseOutlineSample'
+import { getCourseScheduleSampleLoad } from '@/archive/sandbox/mock/courseScheduleSample'
 import { previewCourseSchedule, SCHEDULE_COMFORT_LOAD } from './previewCourseSchedule'
 import { scheduleDayKey, weekdayOf } from './scheduleDates'
 import type { ScheduleExistingLoad } from './types'

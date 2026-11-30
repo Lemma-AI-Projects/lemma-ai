@@ -3,7 +3,7 @@ import { isSameDay } from 'date-fns'
 
 import { AnimatedHeight } from '@/components/AnimatedHeight'
 import { BacklogStatusIcon } from '@/components/BacklogStatusIcon'
-import { WEEKDAY_OPTIONS, type CourseSchedule } from '@/features/home'
+import { WEEKDAY_OPTIONS, type CourseSchedule } from '@/archive/sandbox/features/home'
 import { cn } from '@/lib/utils'
 import { LessonMarker } from '../outline/CourseOutlineTree'
 import { KnowledgePointChip } from '../outline/OutlineCardParts'

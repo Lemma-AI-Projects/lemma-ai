@@ -1,6 +1,6 @@
 import { useMemo } from 'react'
 
-import type { CourseSchedule } from '@/features/home'
+import type { CourseSchedule } from '@/archive/sandbox/features/home'
 import { OutlineCard, OutlineHeading } from '../outline/OutlineCardParts'
 import { buildOutlineIndex } from '../outline/outlineIndex'
 import type { CourseOutline, LessonMarkerStyle } from '../outline/types'

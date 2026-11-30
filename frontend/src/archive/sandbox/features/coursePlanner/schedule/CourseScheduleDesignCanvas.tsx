@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState, type ReactNode } from 'react'
 
 import { SandboxVariantSwitch } from '@/components/SandboxVariantSwitch'
 import { Button } from '@/components/ui/button'
-import type { CourseSchedule } from '@/features/home'
+import type { CourseSchedule } from '@/archive/sandbox/features/home'
 import type { CourseOutline } from '../outline/types'
 import { CourseScheduleAgendaCard } from './CourseScheduleAgendaCard'
 import { CourseScheduleInlineCard } from './CourseScheduleInlineCard'

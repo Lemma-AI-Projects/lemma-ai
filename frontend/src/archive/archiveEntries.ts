@@ -73,4 +73,16 @@ export const ARCHIVE_ENTRIES: ArchiveEntry[] = [
       }))
     ),
   },
+  // 四个子页：课程工具卡片、知识地图与课表、日程排期、Streamdown 样式。
+  {
+    id: 'sandbox',
+    title: 'Sandbox',
+    archivedOn: '2026-11-30',
+    formerRoute: '/sandbox',
+    Page: lazy(() =>
+      import('./sandbox/pages/ConversationSandboxPage').then((module) => ({
+        default: module.ConversationSandboxPage,
+      }))
+    ),
+  },
 ]

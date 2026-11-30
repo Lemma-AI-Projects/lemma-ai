@@ -7,6 +7,8 @@ export const MAX_SCALE = 2
 const FIT_PADDING = 16
 /** 整图适应视口时不低于这个比例，再小字就看不清了——宁可露出一部分让人拖。 */
 const MIN_FIT_SCALE = 0.7
+/** 整图适应视口时不放大：节点少的时候按原大小居中。 */
+const MAX_FIT_SCALE = 1
 /** 卡片里画布的标称宽度：36rem 的卡片减去左右内边距与描边。 */
 const CARD_CANVAS_WIDTH = 534
 
@@ -19,11 +21,10 @@ export interface Viewport {
 export function fitViewport(
   layout: KnowledgeMapLayout,
   width: number,
-  height: number,
-  maxScale: number
+  height: number
 ): Viewport {
   const scale = Math.min(
-    maxScale,
+    MAX_FIT_SCALE,
     Math.max(
       MIN_FIT_SCALE,
       Math.min(
@@ -68,6 +69,6 @@ export function fitKnowledgeMapHeight(
   layout: KnowledgeMapLayout,
   maxHeight: number
 ): number {
-  const { scale } = fitViewport(layout, CARD_CANVAS_WIDTH, maxHeight, 1)
+  const { scale } = fitViewport(layout, CARD_CANVAS_WIDTH, maxHeight)
   return Math.min(maxHeight, Math.ceil(layout.height * scale + FIT_PADDING * 2))
 }

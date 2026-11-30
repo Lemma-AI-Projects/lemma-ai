@@ -13,27 +13,27 @@ import { BacklogStatusIcon } from '@/components/BacklogStatusIcon'
 import { SandboxVariantSwitch } from '@/components/SandboxVariantSwitch'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
-import { ConversationReasoning } from '@/features/conversation/ConversationReasoning'
+import { ConversationReasoning } from '@/archive/sandbox/features/conversation/ConversationReasoning'
 import {
   ConversationToolShell,
   type QuestionnaireAnswers,
-} from '@/features/conversation/ConversationToolShell'
-import { StreamdownStyleCanvas } from '@/features/conversation/markdown/StreamdownStyleCanvas'
+} from '@/archive/sandbox/features/conversation/ConversationToolShell'
+import { StreamdownStyleCanvas } from '@/archive/sandbox/features/conversation/markdown/StreamdownStyleCanvas'
 import type {
   ConversationToolModule,
   ConversationToolQuestion,
   ConversationToolStage,
-} from '@/features/conversation/types'
-import { CourseOutlineDesignCanvas } from '@/features/coursePlanner/outline/CourseOutlineDesignCanvas'
-import { CourseOverviewDesignCanvas } from '@/features/coursePlanner/schedule/CourseOverviewDesignCanvas'
-import { CourseScheduleDesignCanvas } from '@/features/coursePlanner/schedule/CourseScheduleDesignCanvas'
-import { CourseScheduleFlowDesignCanvas } from '@/features/coursePlanner/schedule/CourseScheduleFlowDesignCanvas'
-import { CourseSchedulePrepDesignCanvas } from '@/features/coursePlanner/schedule/CourseSchedulePrepDesignCanvas'
+} from '@/archive/sandbox/features/conversation/types'
+import { CourseOutlineDesignCanvas } from '@/archive/sandbox/features/coursePlanner/outline/CourseOutlineDesignCanvas'
+import { CourseOverviewDesignCanvas } from '@/archive/sandbox/features/coursePlanner/schedule/CourseOverviewDesignCanvas'
+import { CourseScheduleDesignCanvas } from '@/archive/sandbox/features/coursePlanner/schedule/CourseScheduleDesignCanvas'
+import { CourseScheduleFlowDesignCanvas } from '@/archive/sandbox/features/coursePlanner/schedule/CourseScheduleFlowDesignCanvas'
+import { CourseSchedulePrepDesignCanvas } from '@/archive/sandbox/features/coursePlanner/schedule/CourseSchedulePrepDesignCanvas'
 import {
   courseOutlineSample,
   courseOutlineSampleTitle,
-} from '@/mock/courseOutlineSample'
-import { getCourseScheduleSampleLoad } from '@/mock/courseScheduleSample'
+} from '@/archive/sandbox/mock/courseOutlineSample'
+import { getCourseScheduleSampleLoad } from '@/archive/sandbox/mock/courseScheduleSample'
 
 // [sandbox] 课程工具卡片与 Markdown 样式的静态预览：不连后端，
 // 用样例数据调样式与交互。题目页面另有独立沙盒路由。

@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
 
 import { SandboxVariantSwitch } from '@/components/SandboxVariantSwitch'
-import type { CourseSchedule } from '@/features/home'
+import type { CourseSchedule } from '@/archive/sandbox/features/home'
 import type { CourseOutline } from '../outline/types'
 import { CourseOverviewCard, type CourseOverviewHeightMode } from './CourseOverviewCard'
 import { previewCourseSchedule } from './previewCourseSchedule'

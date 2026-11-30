@@ -9,18 +9,11 @@ import { type CourseSchedule } from '@/features/home/composer/courseSchedule'
 import { WeekdayPicker } from '@/features/home/composer/WeekdayPicker'
 import { cn } from '@/lib/utils'
 
-// 排期计划的两项设置（学习日、周期），放在一块浅灰面板里。
-// 首页输入框的排期菜单和建课时「排日程」的卡片用的是同一块，所以两处长得一样。
-// - stacked：上下两组，窄的地方（菜单、弹层）用；
-// - columns：左右两组，宽的地方（卡片正文）用。
+// 排期计划的两项设置（学习日、周期），上下两组，放在一块浅灰面板里。
 export function CourseSchedulePlanPanel({
-  className,
-  layout = 'stacked',
   onValueChange,
   value,
 }: {
-  className?: string
-  layout?: 'stacked' | 'columns'
   onValueChange: (value: CourseSchedule) => void
   value: CourseSchedule
 }) {
@@ -28,12 +21,7 @@ export function CourseSchedulePlanPanel({
 
   return (
     <div
-      className={cn(
-        COMPOSER_PANEL_CLASS_NAME,
-        'px-2 pt-2 pb-2.5',
-        layout === 'stacked' ? 'space-y-3' : 'grid grid-cols-2 items-start gap-x-5',
-        className
-      )}
+      className={cn(COMPOSER_PANEL_CLASS_NAME, 'space-y-3 px-2 pt-2 pb-2.5')}
     >
       <div>
         <p id={weekdaysLabelId} className={COMPOSER_PANEL_LABEL_CLASS_NAME}>

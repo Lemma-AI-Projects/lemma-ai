@@ -20,37 +20,11 @@ export interface ConversationReasoningBlock {
   content: string
 }
 
-// 编排卡片只展示 章 -> 单元 两层；单元行用「N 个学习点」交代规模，不逐条列学习点
-// （36rem 宽的卡片里三层缩进读不清，准备阶段逐个转圈信息量也不大）。
-export interface ConversationToolLesson {
-  id: string
-  title: string
-  pointCount: number
-  status?: 'not-started' | 'in-progress' | 'completed' | 'failed'
-}
-
-export type ConversationToolStage =
-  | 'questionnaire'
-  | 'searching'
-  | 'materializing'
-  | 'ready'
-
+// 问卷里的一道题：题干加一组预设选项。
 export interface ConversationToolQuestion {
   id: string
   title: string
   options: string[]
-}
-
-export interface ConversationToolAnswer {
-  questionId: string
-  answer: string
-}
-
-export interface ConversationToolModule {
-  id: string
-  title: string
-  lessons: ConversationToolLesson[]
-  status?: 'not-started' | 'in-progress' | 'completed' | 'failed'
 }
 
 // Wire/persistence shape of a tool attached to a turn (matches the backend SSE

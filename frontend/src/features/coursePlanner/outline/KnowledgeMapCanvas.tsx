@@ -26,8 +26,9 @@ import { LearnedMark } from './OutlineCardParts'
 // 交互只有两件事：
 // - 看全局：默认整图适应视口；拖拽平移、捏合 / 按钮缩放，放不下时不强行缩到看不清。
 // - 看前置：悬停或点击（点击会固定）一个知识点，它和它直接依赖的前置、以及之间
-//   的连线一起高亮（黑边白底，只有一级），其余节点和连线淡出。外部也可以传一组
-//   知识点进来高亮（例如悬停某节课）。
+//   的连线一起高亮（黑边白底，只有一级），其余节点和连线淡出。
+//
+// 卡片里不拦普通滚轮（让页面照常滚动），只有触控板捏合才缩放画布。
 
 const ZOOM_STEP = 1.2
 const EDGE_IDLE_COLOR = '#a1a1aa'
@@ -42,29 +43,18 @@ const HIGHLIGHT_DURATION_MS = 120
 export function KnowledgeMapCanvas({
   layout,
   revealedCount,
-  focusIds,
   interactive = true,
-  wheelPans = false,
-  maxFitScale = 1,
   height,
   className,
-  onActiveNodeChange,
 }: {
   layout: KnowledgeMapLayout
   /** 生成中已浮现的知识点数（按先后顺序）；省略即全部展示。 */
   revealedCount?: number
-  /** 外部指定要高亮的知识点（例如悬停了某节课）；节点自身的悬停 / 固定优先。 */
-  focusIds?: readonly string[]
   /** 关闭后不能平移缩放，也不显示缩放按钮（生成中）。 */
   interactive?: boolean
-  /** 普通滚轮是否平移画布。卡片内不拦滚轮（让页面照常滚动），弹层里才打开。 */
-  wheelPans?: boolean
-  /** 适应视口时允许放大到的上限；宽画布里可以略大于 1。 */
-  maxFitScale?: number
-  /** 固定高度（px）；省略时由 className 决定（例如在弹层里 flex-1 撑满）。 */
-  height?: number
+  /** 画布的高度（px）。 */
+  height: number
   className?: string
-  onActiveNodeChange?: (nodeId: string | null) => void
 }) {
   const markerId = useId().replace(/[^a-zA-Z0-9_-]/g, '')
   const surfaceRef = useRef<HTMLDivElement>(null)
@@ -88,75 +78,55 @@ export function KnowledgeMapCanvas({
     userMovedRef.current = false
     const observer = new ResizeObserver(() => {
       if (userMovedRef.current) return
-      setViewport(
-        fitViewport(layout, surface.clientWidth, surface.clientHeight, maxFitScale)
-      )
+      setViewport(fitViewport(layout, surface.clientWidth, surface.clientHeight))
     })
     observer.observe(surface)
     return () => observer.disconnect()
-  }, [layout, maxFitScale])
+  }, [layout])
 
   useEffect(() => {
     const surface = surfaceRef.current
     if (!surface || !interactive) return undefined
 
     const handleWheel = (event: WheelEvent) => {
-      // 触控板捏合会产生 ctrlKey wheel。
-      const pinch = event.ctrlKey || event.metaKey
-      if (!pinch && !wheelPans) return
+      // 触控板捏合会产生 ctrlKey wheel；普通滚轮不拦，页面照常滚动。
+      if (!event.ctrlKey && !event.metaKey) return
       event.preventDefault()
       userMovedRef.current = true
       const unit =
         event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? surface.clientHeight : 1
-      if (pinch) {
-        const rect = surface.getBoundingClientRect()
-        setViewport(
-          (current) =>
-            current &&
-            zoomAround(
-              current,
-              Math.exp(-event.deltaY * unit * 0.002),
-              event.clientX - rect.left,
-              event.clientY - rect.top
-            )
-        )
-      } else {
-        setViewport(
-          (current) =>
-            current && {
-              ...current,
-              x: current.x - event.deltaX * unit,
-              y: current.y - event.deltaY * unit,
-            }
-        )
-      }
+      const rect = surface.getBoundingClientRect()
+      setViewport(
+        (current) =>
+          current &&
+          zoomAround(
+            current,
+            Math.exp(-event.deltaY * unit * 0.002),
+            event.clientX - rect.left,
+            event.clientY - rect.top
+          )
+      )
     }
 
     // 非 passive 才能 preventDefault，避免捏合触发浏览器整页缩放。
     surface.addEventListener('wheel', handleWheel, { passive: false })
     return () => surface.removeEventListener('wheel', handleWheel)
-  }, [interactive, wheelPans])
+  }, [interactive])
 
-  // 悬停优先于固定。把「当前焦点」同步给外部（说明文字、课表联动）放在 effect 里，
-  // 而不是散在各个事件回调中：连续触发的指针事件拿到的可能是上一轮渲染的闭包。
+  // 悬停优先于固定。
   const activeId = hoveredId ?? pinnedId
-  useEffect(() => {
-    onActiveNodeChange?.(activeId)
-  }, [activeId, onActiveNodeChange])
 
   const highlight = useMemo(() => {
-    const targets = activeId ? [activeId] : (focusIds ?? [])
-    if (targets.length === 0) return null
-    const targetIds = new Set(targets)
-    const nodeIds = new Set(targets)
+    if (!activeId) return null
+    const nodeIds = new Set([activeId])
     const edgeIds = new Set<string>()
     for (const edge of layout.edges) {
-      if (!targetIds.has(edge.to)) continue
+      if (edge.to !== activeId) continue
       edgeIds.add(edge.id)
       nodeIds.add(edge.from)
     }
     return { nodeIds, edgeIds }
-  }, [activeId, focusIds, layout.edges])
+  }, [activeId, layout.edges])
 
   const revealedIds = useMemo(
     () =>
@@ -222,15 +192,13 @@ export function KnowledgeMapCanvas({
     const surface = surfaceRef.current
     if (!surface) return
     userMovedRef.current = false
-    setViewport(
-      fitViewport(layout, surface.clientWidth, surface.clientHeight, maxFitScale)
-    )
+    setViewport(fitViewport(layout, surface.clientWidth, surface.clientHeight))
   }
 
   return (
     <div
       className={cn('relative overflow-hidden rounded-xl bg-zinc-100', className)}
-      style={height === undefined ? undefined : { height }}
+      style={{ height }}
     >
       <div
         ref={surfaceRef}

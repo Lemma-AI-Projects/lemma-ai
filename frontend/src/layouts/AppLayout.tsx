@@ -116,12 +116,6 @@ export function AppLayout() {
           {/* [sandbox] 临时调试入口，开发完成后可连同路由和沙盒页面整体移除。 */}
           <SidebarItem
             icon={FlaskConical}
-            label="Sandbox(调试)"
-            to="/sandbox"
-            end
-          />
-          <SidebarItem
-            icon={FlaskConical}
             label="题目 Sandbox(调试)"
             to="/sandbox/quiz"
           />

@@ -1,6 +1,6 @@
 import { addDays, parseISO } from 'date-fns'
 
-import { isCourseScheduleEndDateValid, type CourseSchedule } from '@/features/home'
+import { isCourseScheduleEndDateValid, type CourseSchedule } from '@/archive/sandbox/features/home'
 import type { CourseOutline } from '../outline/types'
 import { scheduleDayKey, weekdayOf } from './scheduleDates'
 import type {

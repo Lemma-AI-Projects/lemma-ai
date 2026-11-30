@@ -8,7 +8,6 @@ import { cn } from '@/lib/utils'
 import { LessonMarker } from '../outline/CourseOutlineTree'
 import { KnowledgePointChip } from '../outline/OutlineCardParts'
 import type { OutlineIndex } from '../outline/outlineIndex'
-import type { LessonMarkerStyle } from '../outline/types'
 import {
   formatDay,
   formatMonthDay,
@@ -19,7 +18,7 @@ import {
   weekdayOf,
 } from './scheduleDates'
 import type {
-  CourseSchedulePreview,
+  CourseScheduleResult,
   ScheduleExistingItem,
   ScheduleExistingLoad,
   ScheduledLesson,
@@ -31,13 +30,12 @@ import type {
 //   不是学习日的日子没有片，只有淡淡的日期，所以每周哪几天学一眼看得出来。
 // - 今天是日期后面的一个小圆点；悬停和选中都只是底色深一档。
 // - 点一天，月历下面列出这天学什么；这天日程里已经有别的课，也在这里说。
-// - 排日子时课一节一节地落到月历上，下面跟着显示正在排的那一天。
 
 /** 一块片里最多画几个图标；再多就改成写「N 节」。 */
 const MAX_TILE_MARKERS = 4
 
 /** 一天的日期：每月一号带上月份，其余只写几号；今天在后面跟一个小圆点。 */
-export function DayLabel({
+function DayLabel({
   className,
   day,
   isToday,
@@ -64,20 +62,16 @@ function describeExisting(items: readonly ScheduleExistingItem[]): string {
 }
 
 /** 选中那天的内容：日期、这天的课（带知识点）、这天已有的别的课。 */
-export function DayDetail({
-  activeLessonId,
+function DayDetail({
   date,
   existing,
   index,
-  lessonMarker,
   lessons,
   today,
 }: {
-  activeLessonId: string | undefined
   date: Date
   existing: readonly ScheduleExistingItem[]
   index: OutlineIndex
-  lessonMarker: LessonMarkerStyle
   lessons: readonly ScheduledLesson[]
   today: Date
 }) {
@@ -96,7 +90,7 @@ export function DayDetail({
         />
         {lessons.map(({ lesson }, lessonIndex) => (
           <div key={lesson.id} className={cn('flex gap-2', lessonIndex > 0 && 'pt-3')}>
-            <LessonMarker style={lessonMarker} generating={lesson.id === activeLessonId} />
+            <LessonMarker />
             <div className="min-w-0 flex-1">
               <p className="text-[14.5px] leading-5 text-zinc-700">{lesson.title}</p>
               <ul className="mt-1.5 flex flex-wrap gap-1.5">
@@ -129,53 +123,46 @@ export function DayDetail({
 }
 
 export function ScheduleCalendarView({
-  activeLesson,
-  className,
   existingLoad,
   index,
-  lessonMarker = 'ring',
-  lessons,
   plan,
-  preview,
+  schedule,
   today,
 }: {
-  /** 正在排的那节课；排完之后没有。 */
-  activeLesson: ScheduledLesson | undefined
-  className?: string
+  /** 日程里已有的别的课。 */
   existingLoad: ScheduleExistingLoad
   index: OutlineIndex
-  lessonMarker?: LessonMarkerStyle
-  /** 已经落到月历上的课；排完就是全部。 */
-  lessons: readonly ScheduledLesson[]
+  /** 排期计划：每周哪几天学、一共排多久。 */
   plan: CourseSchedule
-  preview: CourseSchedulePreview
+  /** 排好的日程：每节课排在哪天。 */
+  schedule: CourseScheduleResult
   today: Date
 }) {
   const [pickedKey, setPickedKey] = useState<string | null>(null)
 
-  // 月历铺到周期的最后一天；周期不限时铺到最后一节课那天。排日子时范围已经定了，行数不跟着变。
-  const lastDay = preview.endDate ?? getFinishDate(preview) ?? today
+  // 月历铺到周期的最后一天；周期不限时铺到最后一节课那天。
+  const lastDay = schedule.endDate ?? getFinishDate(schedule) ?? today
   const weeks = useMemo(() => listCalendarWeeks(today, lastDay), [today, lastDay])
   const lessonsByDay = useMemo(
-    () => new Map(groupLessonsByDay(lessons).map((day) => [day.key, day.lessons])),
-    [lessons]
+    () => new Map(groupLessonsByDay(schedule.lessons).map((day) => [day.key, day.lessons])),
+    [schedule.lessons]
   )
 
   const isStudyDay = (day: Date) =>
     day >= today && day <= lastDay && plan.weekdays.includes(weekdayOf(day))
 
-  // 排日子时跟着正在排的那节课走；排完默认停在第一节课那天，之后由用户点。
-  // 点过的那天要是改了计划之后不再是学习日，就回到第一节课那天。
-  const firstDate = preview.lessons[0]?.date
+  // 默认停在第一节课那天，之后由用户点。
+  // 点过的那天要是换了计划之后不再是学习日，就回到第一节课那天。
+  const firstDate = schedule.lessons[0]?.date
   const pickedDate =
     pickedKey === null
       ? undefined
       : weeks.flat().find((day) => scheduleDayKey(day) === pickedKey && isStudyDay(day))
-  const selectedDate = activeLesson?.date ?? pickedDate ?? firstDate
+  const selectedDate = pickedDate ?? firstDate
   const selectedKey = selectedDate ? scheduleDayKey(selectedDate) : null
 
   return (
-    <div className={className}>
+    <div>
       <div aria-hidden className="grid grid-cols-7 gap-1">
         {WEEKDAY_OPTIONS.map((option) => (
           <span
@@ -223,12 +210,10 @@ export function ScheduleCalendarView({
                       ? `${formatDay(day, today)}，${dayLessons.length} 节课`
                       : formatDay(day, today)
                   }
-                  // 排日子时选中的那天跟着进度走，不能点。
-                  disabled={activeLesson !== undefined}
                   onClick={() => setPickedKey(key)}
                   className={cn(
                     'flex h-12 min-w-0 flex-col items-start justify-between rounded-[10px] px-2 pt-[5px] pb-1 text-left outline-none transition-colors focus-visible:ring-2 focus-visible:ring-zinc-300 focus-visible:ring-inset',
-                    selected ? 'bg-zinc-300/60' : 'bg-zinc-200/40 enabled:hover:bg-zinc-200/70'
+                    selected ? 'bg-zinc-300/60' : 'bg-zinc-200/40 hover:bg-zinc-200/70'
                   )}
                 >
                   <DayLabel
@@ -251,10 +236,7 @@ export function ScheduleCalendarView({
                           key={lesson.id}
                           className="-mr-0.5 animate-in duration-300 fade-in-0 zoom-in-75"
                         >
-                          <LessonMarker
-                            style={lessonMarker}
-                            generating={lesson.id === activeLesson?.lesson.id}
-                          />
+                          <LessonMarker />
                         </span>
                       ))}
                     </span>
@@ -274,8 +256,6 @@ export function ScheduleCalendarView({
             lessons={lessonsByDay.get(selectedKey) ?? []}
             existing={existingLoad.get(selectedKey) ?? []}
             index={index}
-            lessonMarker={lessonMarker}
-            activeLessonId={activeLesson?.lesson.id}
           />
         </AnimatedHeight>
       ) : null}

@@ -2,7 +2,7 @@ import { useMemo, useState, type KeyboardEvent } from 'react'
 import { addDays, isSameDay } from 'date-fns'
 
 import { AnimatedHeight } from '@/components/AnimatedHeight'
-import { WEEKDAY_OPTIONS, type CourseSchedule } from '@/features/home'
+import { WEEKDAY_OPTIONS, type CourseSchedule } from '@/archive/sandbox/features/home'
 import { cn } from '@/lib/utils'
 import { LessonMarker } from '../outline/CourseOutlineTree'
 import type { OutlineIndex } from '../outline/outlineIndex'

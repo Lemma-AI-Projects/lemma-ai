@@ -1,6 +1,6 @@
 import { addDays, format, startOfWeek } from 'date-fns'
 
-import type { ScheduleExistingItem } from '@/features/coursePlanner/schedule/types'
+import type { ScheduleExistingItem } from '@/archive/sandbox/features/coursePlanner/schedule/types'
 
 // [sandbox] 「排日程」方案对比用的样例：用户同时在学另一门课《大学物理入门》，
 // 从本周起三周，每个周二、周四各有一节（3 个知识点）。

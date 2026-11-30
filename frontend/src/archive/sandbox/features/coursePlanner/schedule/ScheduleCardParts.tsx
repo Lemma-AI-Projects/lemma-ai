@@ -6,7 +6,7 @@ import {
   CourseSchedulePlanPanel,
   courseScheduleSummary,
   type CourseSchedule,
-} from '@/features/home'
+} from '@/archive/sandbox/features/home'
 import { cn } from '@/lib/utils'
 import {
   OutlineHeading,
