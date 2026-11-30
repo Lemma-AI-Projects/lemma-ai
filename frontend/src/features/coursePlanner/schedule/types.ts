@@ -4,6 +4,8 @@ import type {
   LessonMarkerStyle,
   OutlineChapter,
   OutlineLesson,
+  OutlinePhase,
+  OutlineProgress,
   OutlineUnit,
 } from '../outline/types'
 
@@ -57,6 +59,33 @@ export interface CourseScheduleCardProps {
   /** 排日子时已经有日子的课数（按课表顺序），最后一节是正在排的；就绪后忽略。 */
   datedLessonCount: number
   lessonMarker?: LessonMarkerStyle
+  onCancel?: () => void
+  onConfirm?: () => void
+  /** 日程单独一张卡片时：这门课先不排进日程。 */
+  onSkip?: () => void
+}
+
+/**
+ * 第二轮方案卡片共用的入参。和第一轮的区别：没有「排日子中」这个阶段。
+ *
+ * 后端的试排是一次请求、一次返回全部日期，没有「排到一半」。所以卡片只认课程生成本身的阶段
+ * （和「知识地图与课表」的卡片同一套），日期跟着编排好的课表一起到，到了就全部显示。
+ */
+export interface CourseScheduleFlowCardProps {
+  title: string
+  outline: CourseOutline
+  /** 课程生成到哪一步了。 */
+  phase: OutlinePhase
+  progress: OutlineProgress
+  today: Date
+  /** 排期计划：每周哪几天学、一共排多久。 */
+  plan: CourseSchedule
+  onPlanChange: (plan: CourseSchedule) => void
+  /** 试排的结果，一次给全；还没到的时候是 null，这时卡片还不算就绪。 */
+  preview: CourseSchedulePreview | null
+  existingLoad: ScheduleExistingLoad
+  lessonMarker?: LessonMarkerStyle
+  onEdit?: () => void
   onCancel?: () => void
   onConfirm?: () => void
   /** 日程单独一张卡片时：这门课先不排进日程。 */

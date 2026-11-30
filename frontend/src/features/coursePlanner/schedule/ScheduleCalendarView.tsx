@@ -37,7 +37,7 @@ import type {
 const MAX_TILE_MARKERS = 4
 
 /** 一天的日期：每月一号带上月份，其余只写几号；今天在后面跟一个小圆点。 */
-function DayLabel({
+export function DayLabel({
   className,
   day,
   isToday,
@@ -64,7 +64,7 @@ function describeExisting(items: readonly ScheduleExistingItem[]): string {
 }
 
 /** 选中那天的内容：日期、这天的课（带知识点）、这天已有的别的课。 */
-function DayDetail({
+export function DayDetail({
   activeLessonId,
   date,
   existing,

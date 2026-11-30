@@ -10,6 +10,7 @@ import { startOfDay } from 'date-fns'
 import { CircleCheckBig } from 'lucide-react'
 
 import { BacklogStatusIcon } from '@/components/BacklogStatusIcon'
+import { SandboxVariantSwitch } from '@/components/SandboxVariantSwitch'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
 import { ConversationReasoning } from '@/features/conversation/ConversationReasoning'
@@ -24,7 +25,10 @@ import type {
   ConversationToolStage,
 } from '@/features/conversation/types'
 import { CourseOutlineDesignCanvas } from '@/features/coursePlanner/outline/CourseOutlineDesignCanvas'
+import { CourseOverviewDesignCanvas } from '@/features/coursePlanner/schedule/CourseOverviewDesignCanvas'
 import { CourseScheduleDesignCanvas } from '@/features/coursePlanner/schedule/CourseScheduleDesignCanvas'
+import { CourseScheduleFlowDesignCanvas } from '@/features/coursePlanner/schedule/CourseScheduleFlowDesignCanvas'
+import { CourseSchedulePrepDesignCanvas } from '@/features/coursePlanner/schedule/CourseSchedulePrepDesignCanvas'
 import {
   courseOutlineSample,
   courseOutlineSampleTitle,
@@ -730,18 +734,57 @@ function ReadySandboxShell({
   )
 }
 
+// 「排日程」定下来的方案，和之前三轮探索（原样留着对照）：
+// - final：定下来的。确认了知识地图和课表之后日程直接排好，最后一张卡片是一门课的三个视图，没有按钮；
+// - prep：第三轮。排日程是单独的过程；日期一次到齐，一天一天推进的是备课（备课以后再做）；
+// - flow：第二轮。没有「排日子中」这个阶段，日期跟着编排好的课表一起到；
+// - phased：第一轮。先排日子、排完待确认。
+type ScheduleRound = 'final' | 'prep' | 'flow' | 'phased'
+
+const SCHEDULE_ROUND_OPTIONS: { value: ScheduleRound; label: string }[] = [
+  { value: 'final', label: '最终' },
+  { value: 'prep', label: '第三轮' },
+  { value: 'flow', label: '第二轮' },
+  { value: 'phased', label: '第一轮' },
+]
+
 // 「排日程」的方案对比：用知识地图与课表的那份样例课表，日期都从今天算起。
 function CourseScheduleSandbox() {
   const [today] = useState(() => startOfDay(new Date()))
+  const [round, setRound] = useState<ScheduleRound>('final')
   const existingLoad = useMemo(() => getCourseScheduleSampleLoad(today), [today])
+  const canvasProps = {
+    title: courseOutlineSampleTitle,
+    outline: courseOutlineSample,
+    today,
+    existingLoad,
+  }
 
   return (
-    <CourseScheduleDesignCanvas
-      title={courseOutlineSampleTitle}
-      outline={courseOutlineSample}
-      today={today}
-      existingLoad={existingLoad}
-    />
+    <>
+      {/* 上下各收 16px：和页面顶上的标签、下面吸顶的那一行都靠近一些。 */}
+      <div className="-my-4">
+        <SandboxVariantSwitch
+          label="方案"
+          options={SCHEDULE_ROUND_OPTIONS}
+          value={round}
+          onValueChange={setRound}
+        />
+      </div>
+      {round === 'final' ? (
+        <CourseOverviewDesignCanvas {...canvasProps} />
+      ) : round === 'prep' ? (
+        <CourseSchedulePrepDesignCanvas
+          outline={courseOutlineSample}
+          today={today}
+          existingLoad={existingLoad}
+        />
+      ) : round === 'flow' ? (
+        <CourseScheduleFlowDesignCanvas {...canvasProps} />
+      ) : (
+        <CourseScheduleDesignCanvas {...canvasProps} />
+      )}
+    </>
   )
 }
 

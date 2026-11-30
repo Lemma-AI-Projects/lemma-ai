@@ -16,7 +16,7 @@ import type { CourseScheduleCardProps } from './types'
 
 const MAP_MAX_HEIGHT = 480
 
-type CardView = 'map' | 'syllabus' | 'schedule'
+export type CardView = 'map' | 'syllabus' | 'schedule'
 
 const VIEW_OPTIONS: { value: CardView; label: string; icon: LucideIcon }[] = [
   { value: 'map', label: '知识地图', icon: Waypoints },
@@ -28,7 +28,7 @@ const VIEW_OPTIONS: { value: CardView; label: string; icon: LucideIcon }[] = [
  * 三个视图的切换：一条浅灰轨道，选中的那一项是白片（和首页输入框的模式切换同一种做法）。
  * 两个视图时是一颗写着「另一个视图」的按钮；三个视图没法再这么做，所以都摆出来。
  */
-function ViewSwitch({
+export function ViewSwitch({
   disabled,
   onValueChange,
   value,

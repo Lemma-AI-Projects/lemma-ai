@@ -166,6 +166,7 @@ function LessonBlock({
 }) {
   return (
     <div
+      data-lesson-id={lesson.id}
       aria-busy={generating || undefined}
       className="flex gap-2"
       onPointerEnter={() => onLessonFocus?.(lesson.id)}
