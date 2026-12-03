@@ -20,7 +20,7 @@ LIN = CourseSettings(volume="medium", schedule=ScheduleChoice(weekdays=[0, 1, 2,
 COURSE = uuid.uuid4()
 
 
-def build(step: str, status: str, code: str | None = None) -> BuildView:
+def build(step: str, status: str, code: str | None = None, **more: Any) -> BuildView:
     return BuildView(
         course_id=COURSE,
         conversation_id=uuid.uuid4(),
@@ -28,6 +28,7 @@ def build(step: str, status: str, code: str | None = None) -> BuildView:
         status=status,  # type: ignore[arg-type]
         error=BuildError(code=code, problems=[]) if code else None,
         updated_at=datetime.now(UTC),
+        **more,
     )
 
 
@@ -49,22 +50,29 @@ def state(*answers: dict[str, Any]) -> SlotState:
     return SlotState(table={}, questions=ccs.submitted_questions(list(answers)))
 
 
-def turn(stage: str, built: BuildView | None = None, slots: SlotState | None = None) -> CourseTurn:
-    return CourseTurn(settings=LIN, stage=stage, course_id=COURSE if built else None, build=built, slots=slots)  # type: ignore[arg-type]
+def turn(stage: str, built: BuildView | None = None, slots: SlotState | None = None, **more: Any) -> CourseTurn:
+    return CourseTurn(settings=LIN, stage=stage, course_id=COURSE if built else None, build=built, slots=slots, **more)  # type: ignore[arg-type]
 
 
 ASKING = ccs.new_course_turn(LIN)
 DRAWING = turn("building", build("draw_map", "running"), state())
-FAILED = turn("building", build("arrange_syllabus", "failed", "ai_timeout"), state())
-REVIEW = turn("building", build("review", "waiting_user"), state())
+FAILED = turn("failed", build("arrange_syllabus", "failed", "ai_timeout"), state())
+REVIEW = turn("review", build("review", "waiting_user"), state())
+REVISING = turn("building", build("revise", "running", revisions_done=1, revision_request="标题口语一点"), state())
+REVISE_FAILED = turn("failed", build("revise", "failed", "ai_timeout", revision_request="标题口语一点"), state())
+CLOSING = turn("building", build("review", "running"), state())
 CONFIRMED = turn("confirmed", build("done", "done"))
 
 
-def tools(course_turn: CourseTurn, *, is_new: bool = False) -> dict[str, Any]:
-    bindings = ccs.turn_tools(
+def turn_tools(course_turn: CourseTurn, *, is_new: bool = False) -> tuple[dict[str, Any], ccs.TurnState]:
+    bindings, turn_state = ccs.turn_tools(
         course_turn, user_id=uuid.uuid4(), conversation_id=uuid.uuid4(), is_new=is_new, user_tool=None, launch=lambda *_: None
     )
-    return {binding.spec.name: binding for binding in bindings}
+    return {binding.spec.name: binding for binding in bindings}, turn_state
+
+
+def tools(course_turn: CourseTurn, *, is_new: bool = False) -> dict[str, Any]:
+    return turn_tools(course_turn, is_new=is_new)[0]
 
 
 async def call(binding: Any, args: dict[str, Any]) -> Any:
@@ -82,17 +90,37 @@ def test_asking_and_building_get_the_course_chat_confirmed_gets_ordinary_chat() 
 
 
 @pytest.mark.parametrize(
+    ("course_turn", "part"),
+    [(ASKING, "【六项】"), (DRAWING, "【现在：系统正在生成或修改课程】"), (CLOSING, "【现在：系统正在生成或修改课程】"),
+     (REVIEW, "【现在：课程生成好了，等用户过目】"), (FAILED, "【现在：生成或修改没有成功】")],
+)
+def test_the_sop_gets_the_part_of_the_stage(course_turn: CourseTurn, part: str) -> None:
+    variables = ccs.prompt_vars(course_turn)
+    assert variables is not None and variables["stage_guide"].startswith(part)
+
+
+@pytest.mark.parametrize(
     ("course_turn", "says"),
     [
         (ASKING, "还没有交接"),
         (DRAWING, "现在在「画知识地图」这一步"),
-        (FAILED, "「排课」这一步生成失败了（原因代码：ai_timeout）"),
-        (REVIEW, "课程已经生成好了"),
+        (CLOSING, "课程内容已经生成好了，系统正在准备"),
+        (REVISING, "这是第 2 次修改，最多可以改 5 次。\n修改意见（原文）：标题口语一点"),
+        (FAILED, "停在「排课」这一步，原因代码 ai_timeout"),
+        (REVISE_FAILED, "按修改意见修改没有成功（原因代码 ai_timeout），课程还是上一版。"),
+        (REVIEW, "课程生成好了，等用户过目。还没有改过，最多可以改 5 次。"),
     ],
 )
 def test_the_progress_line(course_turn: CourseTurn, says: str) -> None:
     line = ccs.course_state(course_turn)
     assert says in line and "$" not in line
+
+
+def test_the_progress_says_what_the_program_just_did() -> None:
+    kept = turn(
+        "review", build("review", "waiting_user"), state(), decision=ccs.course_builder.read_decision("revise_failed", ["不改了，用上一版"])
+    )
+    assert ccs.course_state(kept).endswith("用户刚在问卷里选了「不改了，用上一版」。这次修改不做了，课程还是上一版。")
 
 
 def test_tools_by_stage() -> None:
@@ -107,16 +135,101 @@ def test_tools_by_stage() -> None:
     slot = asking["write_course_slots"].spec.parameters["properties"]["slots"]["items"]["properties"]["slot"]
     assert slot["enum"] == ["主题", "范围", "目的", "深度", "起点", "讲解风格"]
 
-    # Handed over: the table is closed.
+    # Handed over: no slot table, no generic questionnaire, no hand-over.
+    course_tools = {"ask_questionnaire", "write_course_slots", "start_course_generation"}
     drawing = tools(DRAWING)
-    assert "write_course_slots" not in drawing and "read_course_outline" not in drawing
-    assert {"ask_questionnaire", "start_course_generation"} <= set(drawing)
+    assert not course_tools & set(drawing) and not {"read_course_outline", "ask_course_decision"} & set(drawing)
+    assert "read_course_outline" in tools(REVISING) and "ask_course_decision" not in tools(REVISING)
     review = tools(REVIEW)
-    assert {"start_course_generation", "read_course_outline"} <= set(review) and "write_course_slots" not in review
+    assert {"read_course_outline", "ask_course_decision"} <= set(review) and not course_tools & set(review)
+    assert "revise_course" not in review  # nothing the user wrote himself on this turn
+    typed = tools(turn("review", build("review", "waiting_user"), state(), words="标题口语一点"))
+    assert "revise_course" in typed
+    failed = tools(FAILED)
+    assert "ask_course_decision" in failed and not {"revise_course", "read_course_outline"} & set(failed)
+    assert {"ask_course_decision", "read_course_outline"} <= set(tools(REVISE_FAILED))
     confirmed = tools(CONFIRMED)
     assert "read_course_outline" in confirmed
-    assert not {"start_course_generation", "write_course_slots"} & set(confirmed)
+    assert not course_tools & set(confirmed) and "ask_course_decision" not in confirmed
     assert "load_skill" in confirmed  # ordinary chat tools stay
+
+
+def test_the_revision_takes_what_the_user_wrote_himself() -> None:
+    read = ccs.course_builder.read_decision
+    assert ccs.words_of(typed="自由落体那部分先不要，开学不讲。", decision=None) == ("自由落体那部分先不要，开学不讲。", "typed")
+    assert ccs.words_of(typed=None, decision=read("review", [" 标题口语一点 "])) == ("标题口语一点", "questionnaire")
+    assert ccs.words_of(typed=None, decision=read("review", ["确认，就按这一版"])) == (None, "questionnaire")
+    assert ccs.words_of(typed=None, decision=read("review", ["先不确认，我再看看"])) == (None, "questionnaire")
+
+
+SENT_BY_COURSE = {"tool": "ask_course_decision", "args": {}, "result": {"status": "sent", "kind": "review", "questionnaireId": "q-1"}}
+SENT_GENERIC = {"tool": "ask_questionnaire", "args": {"questions": []}, "result": {"status": "sent", "questionnaireId": "q-1"}}
+REVIEW_CARD = {"questionnaireId": "q-1", "questions": [{"id": "q1", "title": "这版课程可以吗？", "options": ["确认，就按这一版", "先不确认，我再看看"]}]}
+
+
+def test_only_the_course_tools_questionnaire_is_a_decision() -> None:
+    assert ccs.decision_of(SENT_BY_COURSE) == "review"
+    assert ccs.decision_of(SENT_GENERIC) is None  # same options, sent by the generic tool
+    assert ccs.decision_of(None) is None
+    assert ccs.decision_of({**SENT_BY_COURSE, "result": {"status": "sent", "kind": "nonsense"}}) is None
+
+
+async def test_answers_that_make_the_program_do_nothing() -> None:
+    """No database is touched: nothing is carried out for these."""
+
+    async def answer(call: dict[str, Any], value: str) -> Any:
+        return await ccs.take_decision(
+            None,  # type: ignore[arg-type]
+            user_id=uuid.uuid4(),
+            conversation_id=uuid.uuid4(),
+            settings_json={"volume": "medium"},
+            card=REVIEW_CARD,
+            call=call,
+            answers={"q1": [value]},
+            launch=None,
+        )
+
+    assert await answer(SENT_GENERIC, "确认，就按这一版") is None
+    own = await answer(SENT_BY_COURSE, "把标题改得口语一点")
+    assert own.decision.choice == "own_words" and own.fallback_text is None and own.note is None
+    held = await answer(SENT_BY_COURSE, "先不确认，我再看看")
+    assert held.decision.choice == "hold" and held.fallback_text is None
+
+
+@pytest.mark.parametrize(
+    ("course_turn", "kind"),
+    [(REVIEW, "review"), (FAILED, "retry"), (REVISE_FAILED, "revise_failed"), (DRAWING, None), (CLOSING, None), (CONFIRMED, None)],
+)
+def test_the_questionnaire_a_stage_asks(course_turn: CourseTurn, kind: str | None) -> None:
+    assert course_turn.decision_kind == kind
+
+
+async def test_the_program_sends_the_questionnaire_when_the_turn_did_not() -> None:
+    _, review = turn_tools(REVIEW)
+    sent = await ccs.program_card(review, step=2, at=10)
+    assert sent is not None
+    card, entry, fallback = sent
+    assert card["questions"][0]["options"] == ["确认，就按这一版", "先不确认，我再看看"]
+    assert entry == {"tool": "ask_course_decision", "args": {}, "result": {"status": "sent", "kind": "review", "questionnaireId": card["questionnaireId"]}, "step": 2, "at": 10}
+    assert fallback.startswith("课程好了")
+    assert await ccs.program_card(review, step=3, at=0) is None  # one card a turn
+    _, failed = turn_tools(FAILED)
+    sent = await ccs.program_card(failed, step=1, at=0)
+    assert sent is not None and "停在「排课」这一步" in sent[2]
+
+
+async def test_no_program_questionnaire_when_it_is_not_due() -> None:
+    _, drawing = turn_tools(DRAWING)
+    assert await ccs.program_card(drawing, step=1, at=0) is None  # nothing to decide
+    held = turn("review", build("review", "waiting_user"), state(), decision=ccs.course_builder.read_decision("review", ["先不确认，我再看看"]))
+    _, holding = turn_tools(held)
+    assert await ccs.program_card(holding, step=1, at=0) is None  # he just said not yet
+    _, revising = turn_tools(REVIEW)
+    revising.revision_started = True
+    assert await ccs.program_card(revising, step=1, at=0) is None  # a revision started
+    _, sent = turn_tools(REVIEW)
+    sent.ctx.card_emitted = True
+    assert await ccs.program_card(sent, step=1, at=0) is None  # the course chat sent it
 
 
 def test_submitted_questions_get_their_numbers_across_questionnaires() -> None:

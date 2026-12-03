@@ -22,7 +22,12 @@ class CourseBuild(Base):
 
     conversation_id is the 课程生成模式 conversation the course was handed
     over from: one course per conversation. SET NULL when the conversation
-    is deleted — the course stays.
+    is deleted (its unconfirmed course is deleted with it).
+
+    revisions_json: the user's revision requests, oldest first, each with
+    what became of it; one not dealt with yet makes the step `revise`.
+    closed_run_id: the run whose closing turn (the 系统通知 and the course
+    chat's answer) is written; a run that ended without one owes it.
     """
 
     __tablename__ = "course_builds"
@@ -61,6 +66,8 @@ class CourseBuild(Base):
     error_code: Mapped[str | None] = mapped_column(String, nullable=True)
     # The last check's findings, verbatim, when the failure was a refusal.
     error_problems_json: Mapped[list[str] | None] = mapped_column(JSONB, nullable=True)
+    revisions_json: Mapped[list[dict[str, Any]] | None] = mapped_column(JSONB, nullable=True)
+    closed_run_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
     # Retired: the builder keeps no intermediate data any more (the old
     # questionnaire and the map draft of the cross check lived here). No
     # longer read or written; dropped in a later revision (rules 第七章: stop

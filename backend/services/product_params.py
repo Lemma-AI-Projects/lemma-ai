@@ -44,6 +44,8 @@ class CourseBuilderParams:
     max_lessons_per_unit: int = 5
     # 检查不过（或读不出来）时交回 AI 重做的次数.
     check_retries: int = 2
+    # 一门课确认之前最多按意见改几次 (only revisions that changed something count).
+    max_revisions: int = 5
 
 
 @dataclass(frozen=True)

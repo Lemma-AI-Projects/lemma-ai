@@ -44,16 +44,17 @@ def _primary_only(timeout_s: int, models: tuple[str, str]) -> list[dict[str, obj
 #   tested with it. They share one model, so a conversation never changes
 #   models when its course is confirmed or deleted; 60 s because the timeout
 #   also bounds the wait for a streamed chunk while the model thinks.
-# - 建课: drawing the map and arranging the syllabus each produce a long
-#   structured answer in one non-streamed call (measured 2026-12-01 on
-#   deepseek-v4.1-flash-1017: drawing 70-90 s). OpenRouter's structured
-#   output fails for them, so a backup attempt would only add waiting before
-#   the same failure.
+# - 建课: drawing the map, arranging the syllabus and revising both each
+#   produce a long structured answer in one non-streamed call (measured
+#   2026-12-01 on deepseek-v4.1-flash-1017: drawing 70-90 s). OpenRouter's
+#   structured output fails for them, so a backup attempt would only add
+#   waiting before the same failure.
 DEFAULT_AI_ROUTES: dict[str, list[dict[str, object]]] = {
     "text_chat": _primary_only(60, _MODELS),
     "course_chat": _primary_only(60, _MODELS),
     "course_map_draw": _primary_only(180, _MODELS),
     "course_syllabus": _primary_only(180, _MODELS),
+    "course_revise": _primary_only(180, _MODELS),
 }
 
 

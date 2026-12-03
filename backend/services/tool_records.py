@@ -15,10 +15,14 @@ of its return (ToolResult.record; the response itself when it kept all).
 
 `history` turns stored messages into what the model is handed: text for
 most, and for an assistant message with a record, the turn as it happened —
-its calls and returns replayed in place (ai/conversion). Two things are
-decided at that moment, not stored:
+its calls and returns replayed in place (ai/conversion). A system message (a
+系统通知 the program wrote for the model, e.g. a course build that finished)
+takes the place of a user message: its text says it is the system's, and
+the history keeps alternating. Two things are decided at that moment, not
+stored:
 - arguments too long to carry are replaced by a note;
-- a questionnaire's return says what became of it since: answered, or
+- the return of a call that sent a questionnaire (any tool whose result
+  carries a questionnaireId) says what became of it since: answered, or
   closed (the user typed instead).
 
 The framework's serialized turn (raw_parts_json) is never the source: an
@@ -30,7 +34,6 @@ from collections.abc import AsyncIterator, Sequence
 from typing import Any, Protocol
 
 from ai import (
-    ASK_QUESTIONNAIRE,
     ChatMessage,
     PastToolCall,
     ToolBinding,
@@ -113,7 +116,7 @@ def _past(call: dict[str, Any], status: dict[str, str]) -> PastToolCall:
     if len(json.dumps(args, ensure_ascii=False)) > MAX_ARGS_CHARS:
         args = {"note": render_template("tool_record_args_dropped")}
     result = dict(call.get("result") or {})
-    if call.get("tool") == ASK_QUESTIONNAIRE and "questionnaireId" in result:
+    if "questionnaireId" in result:
         template = _QUESTIONNAIRE_NOW.get(status.get(result.pop("questionnaireId"), ""))
         if template is not None:
             result["now"] = render_template(template)
@@ -132,6 +135,9 @@ def history(
     status = _questionnaire_status([*(row.tool_json for row in rows), user_tool])
     out = []
     for row in rows:
+        if row.role == "system":
+            out.append(ChatMessage(role="user", content=row.content_text))
+            continue
         log = row.tool_log_json if row.role == "assistant" else None
         calls = log.get("calls") if isinstance(log, dict) else None
         if not calls:

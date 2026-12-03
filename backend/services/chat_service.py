@@ -19,7 +19,12 @@ text, with the questions and answers in its tool_json.
 
 A conversation started with course settings is in 课程生成模式
 (services/course_conversation_service.py): its turns get the course chat's
-prompt, model and tools until the course is confirmed or deleted.
+prompt, model and tools until the course is confirmed or deleted. Answering
+the course's decision questionnaire with a fixed option (confirm, try
+again, keep the previous version) is carried out before the stream starts;
+that turn is always written — with a fallback sentence when the model
+fails, ending with `done`. A turn at review or failed that ends without the
+questionnaire gets it from the program.
 
 Every turn keeps a record of the tools it called (services/tool_records.py,
 written with the assistant message), and the model's history is rebuilt from
@@ -79,6 +84,9 @@ class TurnContext:
     course: CourseTurn | None = None
     # The Celery enqueue a course hand-over starts its build with.
     launch: course_builder.Launch | None = None
+    # Set when the program carried out what the user picked before the turn:
+    # what the turn says when the model says nothing or fails.
+    executed_text: str | None = None
 
 
 # The previous turn's write is async (done doesn't wait for it); a fast
@@ -93,6 +101,9 @@ async def _course_of(
     user: CurrentUser,
     conversation: AiConversation,
     user_tool: dict[str, Any] | None = None,
+    *,
+    typed: str | None = None,
+    decision: course_builder.Decision | None = None,
 ) -> CourseTurn | None:
     if conversation.course_settings_json is None:
         return None
@@ -103,6 +114,8 @@ async def _course_of(
         settings_json=conversation.course_settings_json,
         requirements_json=conversation.course_requirements_json,
         user_tool=user_tool,
+        typed=typed,
+        decision=decision,
     )
 
 
@@ -178,7 +191,7 @@ async def prepare_turn(
         history=tool_records.history(rows),
         # The user typed past a questionnaire still open: it closes now.
         extra_instructions=questionnaire_service.typed_turn_note([row.tool_json for row in rows]),
-        course=await _course_of(db, user, conversation),
+        course=await _course_of(db, user, conversation, typed=content),
         launch=launch,
     )
 
@@ -191,7 +204,10 @@ async def _prepare_answer_turn(
 ) -> TurnContext | None:
     """A turn that answers an open questionnaire. The lookup shares the
     in-flight grace of prepare_turn: the turn that sent the questionnaire is
-    written just after its `done`."""
+    written just after its `done`. The answer to a course's decision
+    questionnaire is read here, and a fixed option is carried out before
+    the turn starts (refused: nothing is written, the questionnaire stays
+    open)."""
     answer = payload.questionnaire_answer
     assert answer is not None and payload.conversation_id is not None
     conversation = None
@@ -212,10 +228,22 @@ async def _prepare_answer_turn(
         return None
     if found is None:
         raise QuestionnaireError(QUESTIONNAIRE_NOT_FOUND)
-    card, status = found
-    if status != "open":
-        raise QuestionnaireError(QUESTIONNAIRE_CLOSED, f"questionnaire is {status}")
+    card = found.card
+    if found.status != "open":
+        raise QuestionnaireError(QUESTIONNAIRE_CLOSED, f"questionnaire is {found.status}")
     answers = questionnaire_service.check_answers(card["questions"], answer.answers)
+    taken = None
+    if conversation.course_settings_json is not None:
+        taken = await course_conversation_service.take_decision(
+            db,
+            user_id=user.id,
+            conversation_id=conversation.id,
+            settings_json=conversation.course_settings_json,
+            card=card,
+            call=found.call,
+            answers=answers,
+            launch=launch,
+        )
     rows = await conversation_service.load_recent_history(db, conversation_id=conversation.id)
     user_tool = questionnaire_service.answer_tool(card, answers)
     return TurnContext(
@@ -227,8 +255,12 @@ async def _prepare_answer_turn(
         # call says it was answered.
         history=tool_records.history(rows, user_tool=user_tool),
         user_tool=user_tool,
-        course=await _course_of(db, user, conversation, user_tool),
+        extra_instructions=taken.note if taken is not None else None,
+        course=await _course_of(
+            db, user, conversation, user_tool, decision=taken.decision if taken is not None else None
+        ),
         launch=launch,
+        executed_text=taken.fallback_text if taken is not None else None,
     )
 
 
@@ -269,7 +301,7 @@ async def stream_turn(context: TurnContext) -> AsyncIterator[AIChunk]:
     def ensure_persist_scheduled() -> asyncio.Task[Any] | None:
         nonlocal persist_task
         said = "".join(parts)  # what the model itself said
-        assistant_text = said or fallback_text or ""
+        assistant_text = said or context.executed_text or fallback_text or ""
         assistant_reasoning_text = reasoning_text or "".join(reasoning_parts) or None
         if persist_task is None and assistant_text:
             requirements_put, requirements_remove = course_conversation_service.slot_changes(context.course)
@@ -303,10 +335,11 @@ async def stream_turn(context: TurnContext) -> AsyncIterator[AIChunk]:
     is_new = context.new_conversation_title is not None
     use_case = AIUseCase.TEXT_CHAT
     prompt_vars = None
+    course_state: course_conversation_service.TurnState | None = None
     if context.course is not None:
         use_case = course_conversation_service.use_case(context.course)
         prompt_vars = course_conversation_service.prompt_vars(context.course)
-        tools = course_conversation_service.turn_tools(
+        tools, course_state = course_conversation_service.turn_tools(
             context.course,
             user_id=context.user_id,
             conversation_id=context.conversation_id,
@@ -329,6 +362,25 @@ async def stream_turn(context: TurnContext) -> AsyncIterator[AIChunk]:
         tools=tools,
         extra_instructions=context.extra_instructions,
     )
+
+    async def ending() -> AsyncIterator[AIChunk]:
+        """Before `done`: the program's questionnaire when the course turn
+        is owed one, then the fallback sentence when the model said nothing."""
+        nonlocal tool_ref, fallback_text
+        if course_state is not None:
+            step = max((call.get("step", 1) for call in calls), default=0) + 1
+            program = await course_conversation_service.program_card(course_state, step=step, at=len("".join(parts)))
+            if program is not None:
+                card, entry, card_fallback = program
+                calls.append(entry)
+                tool_ref, fallback_text = card, card_fallback
+                yield AIChunk(kind="tool", tool=card)
+        text_instead = context.executed_text or fallback_text
+        if not parts and text_instead:
+            # Sent to the page, kept as the message's text; not the
+            # model's own words (the tool record says so).
+            yield AIChunk(kind="delta", text=text_instead)
+
     try:
         async for chunk in chunk_stream:
             if chunk.kind == "delta" and chunk.text:
@@ -343,16 +395,22 @@ async def stream_turn(context: TurnContext) -> AsyncIterator[AIChunk]:
             elif chunk.kind == "done":
                 raw_parts = chunk.raw_parts
                 reasoning_text = chunk.reasoning_text
-                if not parts and fallback_text:
-                    # Sent to the page, kept as the message's text; not the
-                    # model's own words (the tool record says so).
-                    yield AIChunk(kind="delta", text=fallback_text)
+                async for extra in ending():
+                    yield extra
                 # Scheduled, NOT awaited: a DB roundtrip before `done` would
                 # hold the user's send button hostage (~1s on dev topology).
                 # Durability is guaranteed by the protected task; the
                 # "next message races the write" window is covered by
                 # prepare_turn's in-flight grace retry.
                 ensure_persist_scheduled()
+            elif chunk.kind == "error" and context.executed_text is not None:
+                # What the user picked was already carried out: the turn is
+                # written and ends as a turn, not as an error.
+                async for extra in ending():
+                    yield extra
+                ensure_persist_scheduled()
+                yield AIChunk(kind="done")
+                break
             yield chunk
     finally:
         # Schedule FIRST and synchronously: under re-cancellation every await

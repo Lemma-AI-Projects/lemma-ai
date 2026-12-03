@@ -1,5 +1,6 @@
-"""Data written as text for the AI: 课程需求 and a map by name. Pure. Only
-data lives here; every instruction to the model is in ai/prompts/templates/.
+"""Data written as text for the AI: 课程需求, a map by name, a syllabus by
+name. Pure. Only data lives here; every instruction to the model is in
+ai/prompts/templates/.
 
 Strings are written as JSON strings, so a quote inside the user's words
 cannot break the layout; for plain text that is the doc's "…" form.
@@ -7,7 +8,7 @@ cannot break the layout; for plain text that is the doc's "…" form.
 
 import json
 
-from services.course_library import KnowledgeMapInput, QAPair
+from services.course_library import KnowledgeMapInput, QAPair, SyllabusInput
 
 
 def _s(text: str) -> str:
@@ -37,3 +38,21 @@ def map_text(knowledge_map: KnowledgeMapInput) -> str:
         + "\n".join(edges)
         + "\n  ]\n}"
     )
+
+
+def syllabus_text(syllabus: SyllabusInput) -> str:
+    """A syllabus by name for the revising AI (the layout of map_text)."""
+    lines = [f"课表 = {{\n  课程名称: {_s(syllabus.name)},\n  章节: ["]
+    for chapter in syllabus.chapters:
+        lines.append(f"    {{ 名称: {_s(chapter.name)}, 单元: [")
+        for unit in chapter.units:
+            lines.append(f"      {{ 名称: {_s(unit.name)}, 课: [")
+            for lesson in unit.lessons:
+                points = ", ".join(_s(point) for point in lesson.points)
+                lines.append(
+                    f"        {{ 标题: {_s(lesson.title)}, 目标: {_s(lesson.goal)}, 知识点: [{points}] }},"
+                )
+            lines.append("      ] },")
+        lines.append("    ] },")
+    lines.append("  ]\n}")
+    return "\n".join(lines)

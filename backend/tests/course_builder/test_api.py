@@ -17,8 +17,6 @@ _ID = uuid.uuid4()
 _ENDPOINTS = [
     ("get", "/api/v1/courses"),
     ("get", f"/api/v1/courses/{_ID}/build"),
-    ("post", f"/api/v1/courses/{_ID}/build/retry"),
-    ("post", f"/api/v1/courses/{_ID}/build/confirm"),
     ("get", f"/api/v1/courses/{_ID}/schedule"),
 ]
 
@@ -71,6 +69,9 @@ def test_course_id_must_be_a_uuid(client: TestClient, tail: str) -> None:
         ("get", f"/api/v1/courses/{_ID}/schedule-preview"),
         ("post", "/api/v1/courses"),
         ("put", f"/api/v1/courses/{_ID}/build/questionnaire/rounds/1/answers"),
+        # Confirming and trying again happen in the conversation.
+        ("post", f"/api/v1/courses/{_ID}/build/retry"),
+        ("post", f"/api/v1/courses/{_ID}/build/confirm"),
     ],
 )
 def test_removed_endpoints_are_gone(method: str, url: str) -> None:

@@ -1,6 +1,6 @@
-"""The two AI calls of the course builder: drawing the knowledge map and
-arranging the syllabus (the requirements are settled in the course chat
-before a build exists).
+"""The AI calls of the course builder: drawing the knowledge map, arranging
+the syllabus, and revising both after the user's words (the requirements
+are settled in the course chat before a build exists).
 
 No database in here (the dependency test keeps it that way): everything a
 call needs is read beforehand and passed in, and every check handed to
@@ -18,9 +18,9 @@ from dataclasses import dataclass
 from typing import Any
 
 from ai import AIError, AIOutputRejectedError, AIUseCase, ai_client, render_user_prompt
-from services.course_builder import map_checks, syllabus_checks, texts
+from services.course_builder import map_checks, review, syllabus_checks, texts
 from services.course_builder.errors import AIStepFailed
-from services.course_builder.types import DrawOutput, SyllabusOutput
+from services.course_builder.types import DrawOutput, ReviseOutput, SyllabusOutput
 from services.course_library import EdgeInput, KnowledgeMapInput, SyllabusInput
 
 logger = logging.getLogger("lemma.course_builder.ai_steps")
@@ -122,3 +122,41 @@ async def arrange_syllabus(
         prompt_vars={"max_lessons": str(max_lessons)},
     )
     return syllabus_checks.to_syllabus_input(output)
+
+
+# ---------- 按意见修改 ----------
+
+
+async def revise(
+    call: Call,
+    *,
+    need: str,
+    volume_line: str,
+    point_range: tuple[int, int],
+    max_lessons: int,
+    knowledge_map: KnowledgeMapInput,
+    syllabus: SyllabusInput,
+    request: str,
+) -> review.Revision:
+    """按意见修改: the current version and the user's words verbatim go in;
+    a revised version (or the current one, with why nothing could be done)
+    comes out, checked by review.revision_problems."""
+    prompt = render_user_prompt(
+        AIUseCase.COURSE_REVISE,
+        {
+            "need": need,
+            "volume_line": volume_line,
+            "map": texts.map_text(knowledge_map),
+            "syllabus": texts.syllabus_text(syllabus),
+            "request": request,
+        },
+    )
+    output = await _generate(
+        call,
+        AIUseCase.COURSE_REVISE,
+        prompt,
+        ReviseOutput,
+        lambda o: review.revision_problems(o, knowledge_map, syllabus, point_range, max_lessons),
+        prompt_vars={"max_lessons": str(max_lessons)},
+    )
+    return review.revision_of(output, knowledge_map, syllabus)

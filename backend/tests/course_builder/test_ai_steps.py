@@ -11,7 +11,8 @@ from pydantic_ai.exceptions import ModelHTTPError
 from ai import AIUseCase
 from services.course_builder import ai_steps, settings, texts
 from services.course_builder.errors import AIStepFailed
-from services.course_builder.types import DrawOutput, MapEdge
+from services.course_builder.syllabus_checks import to_syllabus_input
+from services.course_builder.types import DrawOutput, MapEdge, ReviseOutput
 from services.product_params import COURSE_BUILDER
 from tests.course_builder import samples as s
 from tests.course_builder.fake_ai import Script
@@ -89,3 +90,56 @@ async def test_provider_error_fails_the_step_with_its_code(script: Script) -> No
         await ai_steps.draw_map(CALL, need=NEED, volume_line=VOLUME_LINE, point_range=MEDIUM)
     assert caught.value.code == "ai_provider_error"
     assert caught.value.problems == []
+
+
+# ---------- 按意见修改 ----------
+
+CURRENT_MAP = s.knowledge_map("checked")
+CURRENT = to_syllabus_input(s.syllabus_output())
+
+
+def merged_lessons() -> ReviseOutput:
+    """The doc's syllabus with its two 匀变速 lessons merged; the map left alone."""
+    syllabus = s.syllabus_output().model_copy(deep=True)
+    unit = syllabus.chapters[2].units[0]
+    first, second = unit.lessons
+    first.points = [*first.points, *second.points]
+    unit.lessons = [first]
+    return ReviseOutput(map=DrawOutput(points=[], edges=[]), syllabus=syllabus, unmet=[])
+
+
+async def test_revise_sends_the_version_and_the_words_and_redoes_an_unchanged_answer(script: Script) -> None:
+    unchanged = ReviseOutput(map=DrawOutput(points=[], edges=[]), syllabus=s.syllabus_output(), unmet=[])
+    script.answer(AIUseCase.COURSE_REVISE, unchanged, merged_lessons())
+
+    revision = await ai_steps.revise(
+        CALL,
+        need=NEED,
+        volume_line=VOLUME_LINE,
+        point_range=MEDIUM,
+        max_lessons=5,
+        knowledge_map=CURRENT_MAP,
+        syllabus=CURRENT,
+        request="把速度与时间、位移与时间两节合成一节",
+    )
+
+    assert revision.changed and not revision.map_changed and revision.knowledge_map == CURRENT_MAP
+    assert sum(len(u.lessons) for c in revision.syllabus.chapters for u in c.units) == 6
+    prompt = script.prompt(AIUseCase.COURSE_REVISE)
+    assert NEED in prompt and texts.map_text(CURRENT_MAP) in prompt and texts.syllabus_text(CURRENT) in prompt
+    assert "把速度与时间、位移与时间两节合成一节" in prompt
+    assert "每个单元最多 5 节课" in script.instructions(AIUseCase.COURSE_REVISE)
+    assert "没有照修改意见改" in script.retry_texts(AIUseCase.COURSE_REVISE, 1)[0]
+
+
+async def test_revise_that_cannot_be_done_comes_back_unchanged_with_why(script: Script) -> None:
+    script.answer(
+        AIUseCase.COURSE_REVISE,
+        ReviseOutput(map=DrawOutput(points=[], edges=[]), syllabus=s.syllabus_output(), unmet=["中度体量至少 11 个知识点"]),
+    )
+    revision = await ai_steps.revise(
+        CALL, need=NEED, volume_line=VOLUME_LINE, point_range=MEDIUM, max_lessons=5,
+        knowledge_map=CURRENT_MAP, syllabus=CURRENT, request="砍到 5 个知识点",
+    )
+    assert not revision.changed and revision.unmet == ["中度体量至少 11 个知识点"]
+    assert script.requests(AIUseCase.COURSE_REVISE) == 1

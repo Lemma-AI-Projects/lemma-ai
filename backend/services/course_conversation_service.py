@@ -3,17 +3,33 @@ the course over to the course builder.
 
 A conversation is in course mode when it started with course settings
 (ai_conversations.course_settings_json, written with the conversation row).
-Where it stands is derived on every turn, never stored:
-- asking   — no course yet: the course chat (COURSE_CHAT: the chat prompt plus
-             the SOP) with the questionnaire, write_course_slots and
-             start_course_generation;
-- building — the course was handed over and isn't confirmed: the same SOP,
-             told the build's progress; the slot table is shown and can no
-             longer be written; start_course_generation answers
-             already_started with the course card again;
+Where it stands is derived on every turn, never stored, and the SOP gives
+only the part for that stage (course_stage_<stage>.txt):
+- asking    — no course yet: the course chat (COURSE_CHAT: the chat prompt
+              plus the SOP) with the questionnaire, write_course_slots and
+              start_course_generation;
+- building  — a run is going on (drawing, arranging, revising, or writing
+              its closing turn): told the progress; the slot table is shown
+              and can no longer be written;
+- review    — a version is ready: ask_course_decision (the review
+              questionnaire) and, on a turn where the user wrote something
+              himself, revise_course;
+- failed    — the last run failed: ask_course_decision (try again);
 - confirmed — an ordinary chat that keeps read_course_outline;
 - the course deleted — an ordinary chat (resolve returns None).
-read_course_outline is bound once the course has a syllabus.
+read_course_outline is bound once the course has a syllabus. After the
+hand-over neither the generic questionnaire nor start_course_generation is
+bound.
+
+A run ends with its closing turn (close_turn, run by the build's task): a
+系统通知 (a system message the user doesn't see) tells the course chat how
+the run went, and its answer ends with the decision questionnaire. What the
+user picks there is carried out by the program before the turn's stream
+starts (take_decision): confirm, try again, keep the previous version. What
+he writes himself, in 「其他」 or typed, the course chat reads; a revision
+is started only through revise_course, with his words verbatim. A turn at
+review or failed that ends without the questionnaire (and without starting
+a revision) gets it from the program (program_card).
 
 The requirements live on the slot table (槽位表,
 ai_conversations.course_requirements_json; rules in
@@ -34,8 +50,10 @@ Tool handlers never raise for business failures; they return structured
 statuses, as in services/conversation_tool_service.py.
 """
 
+import asyncio
+import logging
 import uuid
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Literal
@@ -43,12 +61,17 @@ from typing import Any, Literal
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ai import (
+    ASK_COURSE_DECISION,
     READ_COURSE_OUTLINE,
     AIUseCase,
+    ChatMessage,
     ToolBinding,
     ToolCall,
     ToolResult,
+    ai_client,
+    ask_course_decision_spec,
     render_template,
+    revise_course_spec,
     start_course_generation_spec,
     tool_spec,
     write_course_slots_spec,
@@ -56,27 +79,37 @@ from ai import (
 from ai.tools import ToolHandler
 from core.database import AsyncSessionLocal
 from core.errors import BusinessError
-from services import conversation_service, course_builder, course_library, questionnaire_service
+from services import conversation_service, course_builder, course_library, questionnaire_service, tool_records
 from services.conversation_tool_service import TurnToolContext, build_global_tools
 from services.course_builder import (
     DEADLINE_NOT_AFTER_TODAY,
+    MAX_REVISIONS,
     REQUIREMENTS_DOUBLED,
     REQUIREMENTS_INCOMPLETE,
     BuildView,
     CourseSettings,
+    DecisionKind,
     HandOver,
 )
+from services.course_library import KnowledgeMapInput, SyllabusInput
 from services.user_service import local_today
+
+logger = logging.getLogger("lemma.course_conversation")
 
 CARD_TYPE = "course_build"
 # The assistant's text when the course card went out without a word.
 CARD_FALLBACK_TEXT = "课程开始生成了，进度看下面的课程卡片。"
+# The system message of a closing turn (ai_messages.tool_json).
+EVENT_TYPE = "course_event"
+# The closing turn's model may take this long (tools included).
+CLOSING_LIMIT_S = 90.0
 
-Stage = Literal["asking", "building", "confirmed"]
+Stage = Literal["asking", "building", "review", "failed", "confirmed"]
 
 _STEP_NAMES = {
     "draw_map": "画知识地图",
     "arrange_syllabus": "排课",
+    "revise": "按意见修改",
 }
 
 
@@ -159,17 +192,54 @@ def slots_handler(state: SlotState) -> ToolHandler:
 class CourseTurn:
     """Where a course conversation stands for this turn. `slots` is the slot
     table of the turn; None once the course is confirmed (an ordinary chat
-    from then on: no SOP, no table)."""
+    from then on: no SOP, no table). `decision`: what the user picked in the
+    decision questionnaire this turn answers. `words`: what he wrote himself
+    this turn (the typed message, or his own words in 「其他」), the only
+    words a revision can be started with."""
 
     settings: CourseSettings
     stage: Stage
     course_id: uuid.UUID | None
     build: BuildView | None
     slots: SlotState | None = None
+    decision: course_builder.Decision | None = None
+    words: str | None = None
+    words_from: course_builder.RevisionSource = "typed"
 
     @property
     def has_syllabus(self) -> bool:
-        return self.build is not None and self.build.step in ("review", "done")
+        return self.build is not None and self.build.step in ("revise", "review", "done")
+
+    @property
+    def decision_kind(self) -> DecisionKind | None:
+        """The decision questionnaire this stage asks; None when nothing is
+        for the user to decide."""
+        if self.stage == "review":
+            return "review"
+        if self.stage == "failed" and self.build is not None:
+            return "revise_failed" if self.build.step == "revise" else "retry"
+        return None
+
+
+def words_of(
+    *, typed: str | None, decision: course_builder.Decision | None
+) -> tuple[str | None, course_builder.RevisionSource]:
+    """What the user wrote himself this turn, and where: the whole typed
+    message, or the sentence he wrote in 「其他」 of a decision questionnaire
+    (a fixed option picked: nothing)."""
+    if decision is not None:
+        return (decision.own_words if decision.choice == "own_words" else None), "questionnaire"
+    return typed, "typed"
+
+
+def _stage_of(build: BuildView) -> Stage:
+    if build.status == "done":
+        return "confirmed"
+    if build.status == "running":
+        return "building"
+    if build.status == "failed":
+        return "failed"
+    return "review"
 
 
 async def _answers(
@@ -190,11 +260,15 @@ async def resolve(
     settings_json: dict[str, Any],
     requirements_json: dict[str, Any] | None,
     user_tool: dict[str, Any] | None = None,
+    typed: str | None = None,
+    decision: course_builder.Decision | None = None,
 ) -> CourseTurn | None:
     """The course stage of an existing course conversation; None once its
     course was deleted (the conversation is an ordinary chat from then on).
     `requirements_json` is the slot table as the conversation row holds it;
-    `user_tool` the questionnaire answer this turn submits, if any."""
+    `user_tool` the questionnaire answer this turn submits, if any; `typed`
+    the typed message; `decision` what was picked in a decision
+    questionnaire this turn answers (already carried out)."""
     settings = CourseSettings.model_validate(settings_json)
     course_id = await course_builder.find_conversation_course(
         db, user_id=user_id, conversation_id=conversation_id
@@ -206,12 +280,22 @@ async def resolve(
             build = await course_builder.get_build(db, user_id=user_id, course_id=course_id)
         except course_library.CourseLibraryError:
             return None
-        stage = "confirmed" if build.status == "done" else "building"
+        stage = _stage_of(build)
     slots = None
     if stage != "confirmed":
         questions = submitted_questions(await _answers(db, conversation_id, user_tool))
         slots = SlotState(table=dict(requirements_json or {}), questions=questions)
-    return CourseTurn(settings=settings, stage=stage, course_id=course_id, build=build, slots=slots)
+    words, words_from = words_of(typed=typed, decision=decision)
+    return CourseTurn(
+        settings=settings,
+        stage=stage,
+        course_id=course_id,
+        build=build,
+        slots=slots,
+        decision=decision,
+        words=words,
+        words_from=words_from,  # type: ignore[arg-type]
+    )
 
 
 def new_course_turn(settings: CourseSettings) -> CourseTurn:
@@ -226,17 +310,33 @@ def use_case(turn: CourseTurn) -> AIUseCase:
 
 
 def course_state(turn: CourseTurn) -> str:
-    """现在的进度, for the SOP."""
+    """现在的进度, for the SOP; on a turn answering a decision questionnaire,
+    with what the program just did."""
     build = turn.build
     if build is None:
         return render_template("course_state_asking")
-    step = _STEP_NAMES.get(build.step, build.step)
-    if build.status == "running":
-        return render_template("course_state_running", {"step": step})
-    if build.status == "failed":
+    if turn.stage == "building":
+        if build.step == "revise":
+            line = progress_revising(number=build.revisions_done + 1, request=build.revision_request or "")
+        elif build.step == "review":
+            line = progress_closing()
+        else:
+            line = progress_building(build.step)
+    elif turn.stage == "failed":
         code = build.error.code if build.error else "unknown"
-        return render_template("course_state_failed", {"step": step, "code": code})
-    return render_template("course_state_review")
+        if build.step == "revise":
+            line = progress_revise_failed(code=code, request=build.revision_request or "")
+        else:
+            line = progress_failed(step=build.step, code=code)
+    else:
+        line = progress_review(done=build.revisions_done)
+    if turn.decision is not None:
+        line = f"{line}\n{just_now(turn.decision)}"
+    return line
+
+
+def sop_stage(turn: CourseTurn) -> "SopStage":
+    return "asking" if turn.stage == "confirmed" else turn.stage  # type: ignore[return-value]
 
 
 def prompt_vars(turn: CourseTurn) -> dict[str, str] | None:
@@ -246,6 +346,7 @@ def prompt_vars(turn: CourseTurn) -> dict[str, str] | None:
         "settings": course_builder.settings_text(turn.settings),
         "course_state": course_state(turn),
         "slot_table": turn.slots.text(),
+        "stage_guide": stage_guide(sop_stage(turn)),
     }
 
 
@@ -261,6 +362,31 @@ def slot_changes(turn: CourseTurn | None) -> tuple[dict[str, Any] | None, list[s
 # ---------- tools ----------
 
 
+@dataclass
+class TurnState:
+    """What a course turn's tools did, read when the turn ends: whether a
+    card went out (ctx), whether a revision started. `kind`: the decision
+    questionnaire the turn should end with (None: none)."""
+
+    ctx: TurnToolContext
+    user_id: uuid.UUID
+    course_id: uuid.UUID | None
+    kind: DecisionKind | None = None
+    failed_step: str | None = None
+    closing_owed: bool = False
+    # The user just picked 先不确认 / 先不试了: no questionnaire this turn.
+    holding: bool = False
+    revision_started: bool = False
+
+    async def card_sent(self) -> None:
+        """A decision questionnaire went out: when the last run owed its
+        closing turn, this turn is it."""
+        if self.closing_owed and self.course_id is not None:
+            self.closing_owed = False
+            async with AsyncSessionLocal() as db:
+                await course_builder.close_by_turn(db, user_id=self.user_id, course_id=self.course_id)
+
+
 def turn_tools(
     turn: CourseTurn,
     *,
@@ -269,20 +395,24 @@ def turn_tools(
     is_new: bool,
     user_tool: dict[str, Any] | None,
     launch: course_builder.Launch | None,
-) -> list[ToolBinding]:
-    """Every tool of a course conversation's turn, sharing one card slot.
-    write_course_slots is there only while asking: once handed over, the
-    slot table is closed."""
+) -> tuple[list[ToolBinding], TurnState]:
+    """Every tool of a course conversation's turn, sharing one card slot,
+    and the turn's state. write_course_slots and start_course_generation are
+    there only while asking; after the hand-over the slot table is closed
+    and the generic questionnaire is no longer bound."""
     ctx = TurnToolContext()
+    state = TurnState(ctx=ctx, user_id=user_id, course_id=turn.course_id)
     linked = None if is_new else conversation_id
-    if turn.stage == "confirmed" or turn.slots is None:
-        bindings = build_global_tools(user_id=user_id, conversation_id=linked, ctx=ctx)
-    else:
+    outline = (
+        _outline_handler(user_id=user_id, course_id=turn.course_id)
+        if turn.has_syllabus and turn.course_id is not None
+        else None
+    )
+    if turn.stage == "asking" and turn.slots is not None:
         bindings = build_global_tools(user_id=user_id, conversation_id=linked, ctx=ctx, questionnaire=True)
-        if turn.stage == "asking":
-            bindings.append(
-                ToolBinding(spec=write_course_slots_spec(course_builder.SLOTS), handler=slots_handler(turn.slots))
-            )
+        bindings.append(
+            ToolBinding(spec=write_course_slots_spec(course_builder.SLOTS), handler=slots_handler(turn.slots))
+        )
         bindings.append(
             ToolBinding(
                 spec=start_course_generation_spec(),
@@ -298,14 +428,57 @@ def turn_tools(
                 ),
             )
         )
-    if turn.has_syllabus and turn.course_id is not None:
-        bindings.append(
-            ToolBinding(
-                spec=tool_spec(READ_COURSE_OUTLINE),
-                handler=_outline_handler(user_id=user_id, course_id=turn.course_id),
-            )
+        return bindings, state
+    bindings = build_global_tools(user_id=user_id, conversation_id=linked, ctx=ctx)
+    kind = turn.decision_kind
+    if kind is None or turn.build is None:
+        if outline is not None:
+            bindings.append(ToolBinding(spec=tool_spec(READ_COURSE_OUTLINE), handler=outline))
+        return bindings, state
+    state.kind = kind
+    state.failed_step = turn.build.step if kind == "retry" else None
+    state.closing_owed = turn.build.closing_owed
+    state.holding = turn.decision is not None and turn.decision.choice == "hold"
+
+    async def start(words: str) -> str | None:
+        code = await _start_revision(
+            user_id=user_id, course_id=turn.course_id, words=words, source=turn.words_from, launch=launch
         )
-    return bindings
+        state.revision_started = code is None
+        return code
+
+    bindings += review_tools(
+        ctx,
+        kind=kind,
+        words=turn.words,
+        done=turn.build.revisions_done,
+        start=start,
+        outline=outline,
+        failed_step=state.failed_step,
+        on_sent=state.card_sent,
+    )
+    return bindings, state
+
+
+async def _start_revision(
+    *,
+    user_id: uuid.UUID,
+    course_id: uuid.UUID | None,
+    words: str,
+    source: course_builder.RevisionSource,
+    launch: course_builder.Launch | None,
+) -> str | None:
+    """None when the revision started; otherwise why not."""
+    if course_id is None or launch is None:
+        return "no_launch"
+    try:
+        async with AsyncSessionLocal() as db:
+            await course_builder.request_revision(
+                db, user_id=user_id, course_id=course_id, words=words, source=source, launch=launch
+            )
+    except BusinessError as error:
+        return error.code
+    return None
 
 
 def _rejected(template: str, variables: dict[str, str] | None = None, **extra: Any) -> ToolResult:
@@ -443,3 +616,530 @@ def _outline_handler(*, user_id: uuid.UUID, course_id: uuid.UUID) -> ToolHandler
         )
 
     return handler
+
+
+# ---------- 过目 and 修改: what the course chat is told ----------
+
+# The parts of the SOP (course_stage_<name>.txt): one per stage.
+SopStage = Literal["asking", "building", "review", "failed"]
+# A revision's words: at most this long (a typed message; 「其他」 is shorter).
+MAX_REVISION_CHARS = 2000
+
+
+def stage_guide(stage: SopStage) -> str:
+    """The part of the SOP for the stage the conversation is in."""
+    return render_template(f"course_stage_{stage}")
+
+
+def revisions_line(done: int) -> str:
+    if done <= 0:
+        return render_template("course_revisions_none", {"limit": str(MAX_REVISIONS)})
+    if done >= MAX_REVISIONS:
+        return render_template("course_revisions_used_up", {"limit": str(MAX_REVISIONS)})
+    return render_template("course_revisions_some", {"done": str(done), "left": str(MAX_REVISIONS - done)})
+
+
+def progress_building(step: str) -> str:
+    return render_template("course_progress_building", {"step": _STEP_NAMES.get(step, step)})
+
+
+def progress_closing() -> str:
+    return render_template("course_progress_closing")
+
+
+def progress_revising(*, number: int, request: str) -> str:
+    return render_template(
+        "course_progress_revising", {"number": str(number), "limit": str(MAX_REVISIONS), "request": request}
+    )
+
+
+def progress_review(*, done: int) -> str:
+    return render_template("course_progress_review", {"revisions": revisions_line(done)})
+
+
+def progress_failed(*, step: str, code: str) -> str:
+    return render_template("course_progress_failed", {"step": _STEP_NAMES.get(step, step), "code": code})
+
+
+def progress_revise_failed(*, code: str, request: str) -> str:
+    return render_template("course_progress_revise_failed", {"code": code, "request": request})
+
+
+def just_now(decision: course_builder.Decision) -> str:
+    """The line added to the progress on the turn the user answered a
+    decision questionnaire: what the program just did, or didn't."""
+    if decision.choice == "retry":
+        return render_template("course_just_retried")
+    if decision.choice == "keep_previous":
+        return render_template("course_just_kept")
+    if decision.choice == "own_words":
+        return render_template("course_just_wrote")
+    return render_template("course_just_held", {"option": decision.option or ""})
+
+
+def confirmed_note(*, name: str, settings: CourseSettings) -> str:
+    """The note of the turn right after 确认 (the course is confirmed and,
+    with a schedule, placed into it)."""
+    if settings.schedule is None:
+        schedule = render_template("course_schedule_not_placed")
+    else:
+        schedule = render_template("course_schedule_placed", {"schedule": course_builder.schedule_text(settings)})
+    return render_template("course_confirmed_note", {"name": name, "schedule": schedule})
+
+
+def event_ready(syllabus: SyllabusInput, knowledge_map: KnowledgeMapInput, settings: CourseSettings) -> str:
+    """系统通知: the course is ready for review."""
+    if settings.schedule is None:
+        schedule = render_template("course_schedule_none_on_confirm")
+    else:
+        schedule = render_template("course_schedule_on_confirm", {"schedule": course_builder.schedule_text(settings)})
+    return render_template(
+        "course_event_ready",
+        {"outline": course_builder.outline_text(syllabus, len(knowledge_map.points)), "schedule": schedule},
+    )
+
+
+def _unmet(lines: Sequence[str]) -> str:
+    return "；".join(lines) if lines else "（无）"
+
+
+def event_revised(
+    *,
+    number: int,
+    request: str,
+    diff: str,
+    unmet: Sequence[str],
+    syllabus: SyllabusInput,
+    knowledge_map: KnowledgeMapInput,
+) -> str:
+    """系统通知: the n-th revision changed the course. `diff`: what changed
+    against the version before (course_builder.diff_text, kept with the
+    request when it was written); the outline is the version now."""
+    return render_template(
+        "course_event_revised",
+        {
+            "number": str(number),
+            "left": str(max(MAX_REVISIONS - number, 0)),
+            "request": request,
+            "diff": diff,
+            "unmet": _unmet(unmet),
+            "outline": course_builder.outline_text(syllabus, len(knowledge_map.points)),
+        },
+    )
+
+
+def event_unchanged(*, done: int, request: str, unmet: Sequence[str]) -> str:
+    """系统通知: a revision that changed nothing (not counted)."""
+    return render_template(
+        "course_event_unchanged",
+        {"left": str(max(MAX_REVISIONS - done, 0)), "request": request, "unmet": _unmet(unmet)},
+    )
+
+
+def event_failed(*, step: str, code: str, has_map: bool) -> str:
+    """系统通知: the build failed at a step."""
+    content = render_template("course_content_map_only" if has_map else "course_content_none")
+    return render_template(
+        "course_event_failed", {"step": _STEP_NAMES.get(step, step), "code": code, "content": content}
+    )
+
+
+def event_revise_failed(*, code: str, request: str) -> str:
+    """系统通知: a revision failed; the previous version is still there."""
+    return render_template("course_event_revise_failed", {"code": code, "request": request})
+
+
+# ---------- 过目 and 修改: the two tools ----------
+
+def decision_fallback_text(kind: DecisionKind, *, failed_step: str | None = None) -> str:
+    """The assistant's text when a decision questionnaire went out without a
+    word. A failed build says the step it stopped at (`failed_step`)."""
+    if kind == "review":
+        return "课程好了，请看下面的问卷：确认，或者写下想怎么改。"
+    if kind == "revise_failed":
+        return f"这次修改没有成功，停在「{_STEP_NAMES['revise']}」这一步，课程还是上一版。要不要再试一次，请看下面的问卷。"
+    if failed_step is None:
+        raise ValueError("a failed build's fallback text needs the step it stopped at")
+    return f"课程这次没有生成成功，停在「{_STEP_NAMES.get(failed_step, failed_step)}」这一步。要不要再试一次，请看下面的问卷。"
+
+
+# The request verbatim -> None when the revision started, else an error code.
+RevisionStart = Callable[[str], Awaitable[str | None]]
+
+
+def decision_card(kind: DecisionKind) -> tuple[dict[str, Any], dict[str, Any]]:
+    """The decision questionnaire's card and what its sending returns."""
+    questions, errors = questionnaire_service.parse_questions(course_builder.decision_args(kind))
+    assert not errors, errors
+    card = questionnaire_service.make_card(questions)
+    return card, {"status": "sent", "kind": kind, "questionnaireId": card["questionnaireId"]}
+
+
+def decision_handler(
+    ctx: TurnToolContext,
+    *,
+    kind: DecisionKind | None,
+    failed_step: str | None = None,
+    on_sent: Callable[[], Awaitable[None]] | None = None,
+) -> ToolHandler:
+    """ask_course_decision: the program's fixed questionnaire for where the
+    course stands (`kind`; None when nothing is to be decided), sent as an
+    ordinary questionnaire card. Its return carries the questionnaire id, so
+    the answer is known to come from this tool. `failed_step`: where a failed
+    build stopped (kind retry); `on_sent` runs once it went out."""
+
+    async def handler(call: ToolCall) -> AsyncIterator[ToolResult]:
+        if ctx.card_emitted:
+            yield ToolResult(response={"status": "rejected", "reason": render_template("tool_one_card")})
+            return
+        if kind is None:
+            yield _rejected("course_decision_not_needed")
+            return
+        card, response = decision_card(kind)
+        ctx.card_emitted = True
+        if on_sent is not None:
+            await on_sent()
+        yield ToolResult(
+            response=response,
+            card=card,
+            end_turn=True,
+            fallback_text=decision_fallback_text(kind, failed_step=failed_step),
+        )
+
+    return handler
+
+
+def revise_handler(*, words: str | None, done: int, start: RevisionStart) -> ToolHandler:
+    """revise_course: no arguments. `words` is what the user wrote himself
+    this turn (his typed message, or his own words in 「其他」), handed to the
+    revision verbatim; `done` the revisions that changed something so far."""
+
+    async def handler(call: ToolCall) -> AsyncIterator[ToolResult]:
+        if not words:
+            yield _rejected("course_revise_no_words")
+            return
+        if len(words) > MAX_REVISION_CHARS:
+            yield _rejected("course_revise_too_long", {"limit": str(MAX_REVISION_CHARS)})
+            return
+        if done >= MAX_REVISIONS:
+            yield _rejected("course_revise_used_up", {"limit": str(MAX_REVISIONS)})
+            return
+        code = await start(words)
+        if code is not None:
+            yield ToolResult(response={"status": "error", "instruction": render_template("course_revise_error", {"code": code})})
+            return
+        yield ToolResult(response={"status": "started", "instruction": render_template("course_revise_started")})
+
+    return handler
+
+
+def review_tools(
+    ctx: TurnToolContext,
+    *,
+    kind: DecisionKind | None,
+    words: str | None,
+    done: int,
+    start: RevisionStart,
+    outline: ToolHandler | None,
+    failed_step: str | None = None,
+    on_sent: Callable[[], Awaitable[None]] | None = None,
+) -> list[ToolBinding]:
+    """The course tools of a turn at review or failed: the outline when
+    there is a syllabus, the decision questionnaire, and revise_course when
+    the user wrote something himself this turn (and the course is at review)."""
+    bindings = []
+    if outline is not None:
+        bindings.append(ToolBinding(spec=tool_spec(READ_COURSE_OUTLINE), handler=outline))
+    decide = decision_handler(ctx, kind=kind, failed_step=failed_step, on_sent=on_sent)
+    bindings.append(ToolBinding(spec=ask_course_decision_spec(), handler=decide))
+    if kind == "review" and words is not None:
+        bindings.append(ToolBinding(spec=revise_course_spec(), handler=revise_handler(words=words, done=done, start=start)))
+    return bindings
+
+
+# ---------- the end of a turn: the program's questionnaire ----------
+
+
+async def program_card(state: TurnState, *, step: int, at: int) -> tuple[dict[str, Any], dict[str, Any], str] | None:
+    """A turn at review or failed that ends without a card and without
+    starting a revision gets the decision questionnaire from the program —
+    except right after the user picked 先不确认 / 先不试了. Returns the card,
+    its tool record entry (as if the course chat had sent it, at `step` /
+    `at` of the turn) and its fallback sentence; None when not due."""
+    if state.kind is None or state.ctx.card_emitted or state.revision_started or state.holding:
+        return None
+    card, response = decision_card(state.kind)
+    state.ctx.card_emitted = True
+    await state.card_sent()
+    entry = {"tool": ASK_COURSE_DECISION, "args": {}, "result": response, "step": step, "at": at}
+    return card, entry, decision_fallback_text(state.kind, failed_step=state.failed_step)
+
+
+# ---------- answering a decision questionnaire: the program acts ----------
+
+
+@dataclass(frozen=True)
+class TakenDecision:
+    """What the user picked in a decision questionnaire, carried out when it
+    is one the program acts on. `note`: the system prompt's addition for the
+    turn (after 确认); `fallback_text`: what the turn says when the model
+    fails, since something was done (None: nothing was)."""
+
+    kind: DecisionKind
+    decision: course_builder.Decision
+    note: str | None = None
+    fallback_text: str | None = None
+
+
+def decision_of(call: dict[str, Any] | None) -> DecisionKind | None:
+    """The decision questionnaire's kind, when the card was sent by
+    ask_course_decision (its tool record says so); None for any other."""
+    if not call or call.get("tool") != ASK_COURSE_DECISION:
+        return None
+    kind = (call.get("result") or {}).get("kind")
+    return kind if kind in course_builder.DECISIONS else None
+
+
+def executed_text(decision: course_builder.Decision, settings: CourseSettings) -> str:
+    if decision.choice == "confirm":
+        return "已经确认，课程排进日程了。" if settings.schedule is not None else "已经确认，课程定下来了。这门课不排期。"
+    if decision.choice == "retry":
+        return "已经重新开始生成。"
+    return "好的，这次不改了，课程还是上一版。"
+
+
+async def take_decision(
+    db: AsyncSession,
+    *,
+    user_id: uuid.UUID,
+    conversation_id: uuid.UUID,
+    settings_json: dict[str, Any],
+    card: dict[str, Any],
+    call: dict[str, Any] | None,
+    answers: dict[str, list[str]],
+    launch: course_builder.Launch | None,
+) -> TakenDecision | None:
+    """Before the turn's stream: the answer to a questionnaire sent by
+    ask_course_decision is read against the fixed options, and confirm, try
+    again or keep the previous version is carried out right here (refused
+    with resource_busy / step_mismatch: nothing is written and the
+    questionnaire stays open). None for any other questionnaire."""
+    kind = decision_of(call)
+    if kind is None:
+        return None
+    question = card["questions"][0]["id"]
+    decision = course_builder.read_decision(kind, answers.get(question, []))
+    if not decision.executes:
+        return TakenDecision(kind=kind, decision=decision)
+    course_id = await course_builder.find_conversation_course(db, user_id=user_id, conversation_id=conversation_id)
+    if course_id is None or launch is None:
+        raise course_builder.CourseBuilderError(course_builder.STEP_MISMATCH)
+    today = await local_today(db, user_id=user_id)
+    await course_builder.decide(
+        db, user_id=user_id, course_id=course_id, kind=kind, choice=decision.choice, today=today, launch=launch
+    )
+    settings = CourseSettings.model_validate(settings_json)
+    note = None
+    if decision.choice == "confirm":
+        info = await course_library.get_course(db, user_id=user_id, course_id=course_id)
+        note = confirmed_note(name=(info.name if info is not None else None) or "", settings=settings)
+    return TakenDecision(kind=kind, decision=decision, note=note, fallback_text=executed_text(decision, settings))
+
+
+# ---------- the closing turn (run by the build's task) ----------
+
+
+def closing_fallback_text(
+    closing: course_builder.Closing, syllabus: SyllabusInput | None, *, kind: DecisionKind
+) -> str:
+    """What the closing turn says when its model failed."""
+    if closing.event in ("ready", "revised") and syllabus is not None:
+        size = f"《{syllabus.name}》，{len(syllabus.chapters)} 章、{course_builder.lesson_count(syllabus)} 节课"
+        if closing.event == "ready":
+            return f"课程生成好了：{size}。请看下面的问卷：确认，或者写下想怎么改。"
+        return f"按你的意见改好了，现在是{size}。请看下面的问卷：确认，或者写下想怎么改。"
+    if closing.event == "unchanged":
+        reasons = "；".join(closing.revision.unmet) if closing.revision else ""
+        why = f"原因：{reasons.rstrip('。')}。" if reasons else ""
+        return f"这次没有改动，课程还是原来那一版。{why}请看下面的问卷。"
+    return decision_fallback_text(kind, failed_step=closing.step)
+
+
+def _event_text(
+    closing: course_builder.Closing,
+    *,
+    settings: CourseSettings,
+    syllabus: SyllabusInput | None,
+    knowledge_map: KnowledgeMapInput | None,
+) -> str:
+    revision = closing.revision
+    request = revision.words if revision is not None else ""
+    if closing.event in ("ready", "revised") and (syllabus is None or knowledge_map is None):
+        raise ValueError("the course has no syllabus to tell about")
+    if closing.event == "ready":
+        assert syllabus is not None and knowledge_map is not None
+        return event_ready(syllabus, knowledge_map, settings)
+    if closing.event == "revised":
+        assert syllabus is not None and knowledge_map is not None and revision is not None
+        return event_revised(
+            number=revision.number or closing.revisions_done,
+            request=request,
+            diff=revision.diff or "",
+            unmet=revision.unmet,
+            syllabus=syllabus,
+            knowledge_map=knowledge_map,
+        )
+    if closing.event == "unchanged":
+        return event_unchanged(done=closing.revisions_done, request=request, unmet=revision.unmet if revision else [])
+    if closing.event == "revise_failed":
+        return event_revise_failed(code=closing.code or "unknown", request=request)
+    return event_failed(step=closing.step or "draw_map", code=closing.code or "unknown", has_map=closing.has_map)
+
+
+def _closing_progress(closing: course_builder.Closing) -> str:
+    code = closing.code or "unknown"
+    request = closing.revision.words if closing.revision is not None else ""
+    if closing.event == "failed":
+        return progress_failed(step=closing.step or "draw_map", code=code)
+    if closing.event == "revise_failed":
+        return progress_revise_failed(code=code, request=request)
+    return progress_review(done=closing.revisions_done)
+
+
+async def _course_now(
+    db: AsyncSession, *, user_id: uuid.UUID, course_id: uuid.UUID
+) -> tuple[SyllabusInput | None, KnowledgeMapInput | None]:
+    """The version in the course library, by name."""
+    stored_map = await course_library.get_knowledge_map(db, user_id=user_id, course_id=course_id)
+    stored = await course_library.get_syllabus(db, user_id=user_id, course_id=course_id)
+    knowledge_map = None
+    if stored_map is not None and stored_map.points:
+        knowledge_map = KnowledgeMapInput(points=[p.name for p in stored_map.points], edges=[])
+    syllabus = None
+    if stored is not None and stored.chapters:
+        syllabus = SyllabusInput.model_validate(
+            {
+                "name": stored.name or "",
+                "chapters": [
+                    {
+                        "name": chapter.name,
+                        "units": [
+                            {
+                                "name": unit.name,
+                                "lessons": [
+                                    {"title": lesson.title, "goal": lesson.goal, "points": [p.name for p in lesson.points]}
+                                    for lesson in unit.lessons
+                                ],
+                            }
+                            for unit in chapter.units
+                        ],
+                    }
+                    for chapter in stored.chapters
+                ],
+            }
+        )
+    return syllabus, knowledge_map
+
+
+async def _write_nothing(db: AsyncSession) -> None:
+    return None
+
+
+async def close_turn(closing: course_builder.Closing) -> course_builder.WriteClosing:
+    """收尾轮 (course_builder.Close): the course chat is handed the 系统通知
+    of how the run went, in the user's place after the conversation so far,
+    with the stage's SOP and tools, and answers — no database held while
+    it does. The questionnaire it should send is sent by the program when it
+    didn't; when the model fails, a fallback sentence is said instead. The
+    answer is always written: the returned function writes the system
+    message and the answer in the scope that ends the run."""
+    kind: DecisionKind = (
+        "review"
+        if closing.event in ("ready", "revised", "unchanged")
+        else ("revise_failed" if closing.event == "revise_failed" else "retry")
+    )
+    async with AsyncSessionLocal() as db:
+        conversation = await conversation_service.get_owned_conversation(
+            db, user_id=closing.user_id, conversation_id=closing.conversation_id
+        )
+        if conversation is None or conversation.course_settings_json is None:
+            return _write_nothing
+        settings = CourseSettings.model_validate(conversation.course_settings_json)
+        rows = await conversation_service.load_recent_history(db, conversation_id=closing.conversation_id)
+        answers = await questionnaire_service.answers_in(db, conversation_id=closing.conversation_id)
+        syllabus, knowledge_map = await _course_now(db, user_id=closing.user_id, course_id=closing.course_id)
+        slots = SlotState(table=dict(conversation.course_requirements_json or {}), questions=submitted_questions(answers))
+    notification = _event_text(closing, settings=settings, syllabus=syllabus, knowledge_map=knowledge_map)
+    prompt_variables = {
+        "settings": course_builder.settings_text(settings),
+        "course_state": _closing_progress(closing),
+        "slot_table": slots.text(),
+        "stage_guide": stage_guide("review" if kind == "review" else "failed"),
+    }
+    ctx = TurnToolContext()
+    outline = _outline_handler(user_id=closing.user_id, course_id=closing.course_id) if syllabus is not None else None
+
+    async def no_revision(words: str) -> str | None:
+        return "not_now"
+
+    tools = [
+        *build_global_tools(user_id=closing.user_id, conversation_id=closing.conversation_id, ctx=ctx),
+        *review_tools(
+            ctx,
+            kind=kind,
+            words=None,
+            done=closing.revisions_done,
+            start=no_revision,
+            outline=outline,
+            failed_step=closing.step if kind == "retry" else None,
+        ),
+    ]
+    calls: list[dict[str, Any]] = []
+    parts: list[str] = []
+    card: dict[str, Any] | None = None
+    card_fallback: str | None = None
+    raw_parts: dict[str, Any] | None = None
+    failed = False
+    try:
+        async with asyncio.timeout(CLOSING_LIMIT_S):
+            async for chunk in ai_client.stream_chat(
+                AIUseCase.COURSE_CHAT,
+                [*tool_records.history(rows), ChatMessage(role="user", content=notification)],
+                user_id=str(closing.user_id),
+                conversation_id=str(closing.conversation_id),
+                prompt_vars=prompt_variables,
+                tools=tool_records.recording(tools, calls),
+            ):
+                if chunk.kind == "delta" and chunk.text:
+                    parts.append(chunk.text)
+                elif chunk.kind == "tool" and chunk.tool:
+                    card, card_fallback = chunk.tool, chunk.fallback_text
+                elif chunk.kind == "done":
+                    raw_parts = chunk.raw_parts
+                elif chunk.kind == "error":
+                    failed = True
+    except Exception:  # noqa: BLE001 — a timeout or a broken model: the fallback sentence is written instead
+        logger.exception("closing turn of course %s failed", closing.course_id)
+        failed = True
+    said = "" if failed else "".join(parts)
+    if card is None:
+        card, response = decision_card(kind)
+        steps = [entry.get("step", 1) for entry in calls]
+        calls.append({"tool": ASK_COURSE_DECISION, "args": {}, "result": response, "step": max(steps, default=0) + 1, "at": len(said)})
+    text = said or (card_fallback if not failed and card_fallback else closing_fallback_text(closing, syllabus, kind=kind))
+    log = tool_records.log_of(calls, silent=not said)
+    event_tool = {"type": EVENT_TYPE, "courseId": str(closing.course_id), "event": closing.event}
+
+    async def write(db: AsyncSession) -> None:
+        await conversation_service.add_closing(
+            db,
+            conversation_id=closing.conversation_id,
+            system_text=notification,
+            system_tool=event_tool,
+            assistant_text=text,
+            assistant_tool=card,
+            tool_log=log,
+            raw_parts=None if failed else raw_parts,
+        )
+
+    return write

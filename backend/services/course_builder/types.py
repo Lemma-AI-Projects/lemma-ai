@@ -102,6 +102,7 @@ class HandOverResult:
 BuildStep = Literal[
     "draw_map",
     "arrange_syllabus",
+    "revise",
     "review",
     "done",
 ]
@@ -111,11 +112,67 @@ RunStatus = Literal["idle", "running", "failed"]
 
 @dataclass(frozen=True)
 class Facts:
-    """What the current step is computed from."""
+    """What the current step is computed from: the course library's content,
+    and a revision request not dealt with yet (the build record's)."""
 
     has_map: bool
     has_syllabus: bool
     confirmed: bool
+    pending_revision: bool = False
+
+
+# ---------- revisions (course_builds.revisions_json) ----------
+
+RevisionSource = Literal["questionnaire", "typed"]  # 问卷的「其他」, or a typed message
+# revised: the course changed (counted); unchanged: nothing could be done,
+# with why (not counted); dropped: the user kept the previous version after
+# the revision failed.
+RevisionOutcome = Literal["revised", "unchanged", "dropped"]
+
+
+class RevisionRecord(BaseModel):
+    """One revision request, the user's words verbatim, and what became of
+    it (outcome None: not dealt with yet)."""
+
+    words: str
+    source: RevisionSource
+    at: datetime
+    outcome: RevisionOutcome | None = None
+    run_id: uuid.UUID | None = None  # the run that dealt with it
+    number: int | None = None  # 第几次修改, when revised
+    unmet: list[str] = Field(default_factory=list)  # what was not done, and why
+    diff: str | None = None  # revised: what changed against the version before
+
+
+def pending_revision(revisions: list[RevisionRecord]) -> RevisionRecord | None:
+    return revisions[-1] if revisions and revisions[-1].outcome is None else None
+
+
+def revisions_done(revisions: list[RevisionRecord]) -> int:
+    return sum(1 for record in revisions if record.outcome == "revised")
+
+
+# ---------- the closing turn ----------
+
+# ready: built; revised / unchanged: a revision ended; failed: the build
+# failed at an AI step; revise_failed: the revision failed.
+ClosingEvent = Literal["ready", "revised", "unchanged", "failed", "revise_failed"]
+
+
+@dataclass(frozen=True)
+class Closing:
+    """What a run's closing turn is about: the course chat is handed this
+    and answers in the conversation."""
+
+    course_id: uuid.UUID
+    user_id: uuid.UUID
+    conversation_id: uuid.UUID
+    event: ClosingEvent
+    revisions_done: int
+    step: BuildStep | None = None  # failed / revise_failed: where it stopped
+    code: str | None = None  # failed / revise_failed: why
+    revision: RevisionRecord | None = None  # revised / unchanged / revise_failed
+    has_map: bool = False  # failed: whether the map was written before it stopped
 
 
 @dataclass(frozen=True)
@@ -136,7 +193,7 @@ class BuildError(BaseModel):
 
 
 class BuildView(BaseModel):
-    """建课状态."""
+    """建课状态. The last three are for the course chat, not the page."""
 
     course_id: uuid.UUID
     conversation_id: uuid.UUID | None  # the conversation it was handed over from
@@ -144,6 +201,11 @@ class BuildView(BaseModel):
     status: BuildStatus
     error: BuildError | None
     updated_at: datetime
+    revisions_done: int = 0
+    # The words of the revision not dealt with yet (being made, or failed).
+    revision_request: str | None = None
+    # The last run ended without its closing turn and nothing is running.
+    closing_owed: bool = False
 
 
 class ScheduleView(BaseModel):
@@ -192,3 +254,12 @@ class SyllabusOutput(BaseModel):
 
     name: Name
     chapters: list[ChapterOutput]
+
+
+class ReviseOutput(BaseModel):
+    """按意见修改: the map (both lists empty when the map is left as it is),
+    the whole syllabus every time, and what was not done, with why."""
+
+    map: DrawOutput
+    syllabus: SyllabusOutput
+    unmet: list[Name]

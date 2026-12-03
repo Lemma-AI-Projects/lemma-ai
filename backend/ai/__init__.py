@@ -25,19 +25,23 @@ from ai.prompts.registry import render_template, render_user_prompt
 from ai.skills import validate_skills
 from ai.streaming import encode_chunk
 from ai.tools import (
+    ASK_COURSE_DECISION,
     ASK_QUESTIONNAIRE,
     LOAD_SKILL,
     READ_COURSE_OUTLINE,
     READ_CURRENT_GRAPH,
     RENDER_DESMOS_3D_GRAPH,
     RENDER_DESMOS_GRAPH,
+    REVISE_COURSE,
     START_COURSE_GENERATION,
     WRITE_COURSE_SLOTS,
     ToolBinding,
     ToolCall,
     ToolResult,
     ToolSpec,
+    ask_course_decision_spec,
     questionnaire_tool_spec,
+    revise_course_spec,
     start_course_generation_spec,
     tool_spec,
     write_course_slots_spec,
@@ -68,12 +72,14 @@ async def shutdown_ai_runtime() -> None:
 
 
 __all__ = [
+    "ASK_COURSE_DECISION",
     "ASK_QUESTIONNAIRE",
     "LOAD_SKILL",
     "READ_COURSE_OUTLINE",
     "READ_CURRENT_GRAPH",
     "RENDER_DESMOS_3D_GRAPH",
     "RENDER_DESMOS_GRAPH",
+    "REVISE_COURSE",
     "START_COURSE_GENERATION",
     "WRITE_COURSE_SLOTS",
     "AIChunk",
@@ -100,7 +106,9 @@ __all__ = [
     "ai_client",
     "encode_chunk",
     "init_ai_runtime",
+    "ask_course_decision_spec",
     "questionnaire_tool_spec",
+    "revise_course_spec",
     "render_template",
     "render_user_prompt",
     "shutdown_ai_runtime",

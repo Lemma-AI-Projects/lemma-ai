@@ -9,12 +9,15 @@ STEP_MISMATCH = "step_mismatch"
 REQUIREMENTS_INCOMPLETE = "requirements_incomplete"
 # One question sits in more than one slot; problems = one sentence each.
 REQUIREMENTS_DOUBLED = "requirements_doubled"
+# Every revision allowed has been made.
+REVISIONS_USED_UP = "revisions_used_up"
 
 _STATUS = {
     DEADLINE_NOT_AFTER_TODAY: 422,
     STEP_MISMATCH: 409,
     REQUIREMENTS_INCOMPLETE: 422,
     REQUIREMENTS_DOUBLED: 422,
+    REVISIONS_USED_UP: 409,
 }
 
 # Why a run failed (shown in the build view's error, never raised as HTTP).

@@ -15,11 +15,20 @@ build is at is never stored: it is computed from what the course library
 holds. Only what the library can't show is stored: whether an AI run is
 going on and why the last one failed.
 
-The two AI calls (the map, the syllabus) run in a Celery task (run); user
-actions return at once and the page polls get_build. AI is called only
-through ai_client, never inside a transaction scope, with pure checks. The
-map is checked for structure only; nothing checks whether the order of its
-edges makes sense.
+The AI calls (the map, the syllabus, a revision after the user's words) run
+in a Celery task (run); user actions return at once and the page polls
+poll_build. AI is called only through ai_client, never inside a transaction
+scope, with pure checks. The map is checked for structure only; nothing
+checks whether the order of its edges makes sense.
+
+A run of a build handed over from a conversation ends with its closing
+turn: the course chat (passed in as `close`) says how the run went and
+sends the decision questionnaire, written with the run's end. What the
+user picks there is carried out by `decide`; what he writes himself may
+become a revision request (`request_revision`). A run that ended without
+its closing turn owes it: poll_build claims it for the closing-only task
+(close_run), or a turn of the conversation that sent the questionnaire
+itself closes it (close_by_turn).
 
 Entries it calls:
 - course library: create_course, write_qa_pairs, check_knowledge_map,
@@ -38,22 +47,55 @@ from services.course_builder.errors import (
     NOT_STARTED,
     REQUIREMENTS_DOUBLED,
     REQUIREMENTS_INCOMPLETE,
+    REVISIONS_USED_UP,
     STALLED,
     STEP_MISMATCH,
     CourseBuilderError,
 )
 from services.course_builder.flow import (
     Launch,
-    confirm,
+    LaunchClose,
+    close_by_turn,
+    decide,
     find_conversation_course,
     get_build,
     get_schedule,
     hand_over,
-    retry,
+    poll_build,
+    request_revision,
+    schedule_text,
     settings_text,
 )
-from services.course_builder.runner import AI_CALL_LIMIT_S, LEASE_S, give_up, run
+from services.course_builder.ai_steps import Call as AICall
+from services.course_builder.ai_steps import arrange_syllabus, draw_map
+from services.course_builder.ai_steps import revise as revise_with_ai
+from services.course_builder.review import (
+    DECISIONS,
+    Choice,
+    Decision,
+    DecisionKind,
+    Revision,
+    decision_args,
+    diff_text,
+    lesson_count,
+    outline_text,
+    read_decision,
+    same_map,
+    same_syllabus,
+    version_diff,
+)
+from services.course_builder.runner import (
+    AI_CALL_LIMIT_S,
+    CLOSING_LEASE_S,
+    LEASE_S,
+    Close,
+    WriteClosing,
+    close_run,
+    give_up,
+    run,
+)
 from services.course_builder.settings import deadline_not_after_today
+from services.product_params import COURSE_BUILDER as _PARAMS
 from services.course_builder.slot_table import SLOTS
 from services.course_builder.slot_table import Changes as SlotChanges
 from services.course_builder.slot_table import Table as SlotTable
@@ -67,57 +109,94 @@ from services.course_builder.types import (
     BuildStatus,
     BuildStep,
     BuildView,
+    Closing,
+    ClosingEvent,
     CourseSettings,
     HandOver,
     HandOverResult,
     PeriodChoice,
     Question,
+    RevisionRecord,
+    RevisionSource,
     ScheduleChoice,
     ScheduleView,
     Volume,
 )
 
+MAX_REVISIONS = _PARAMS.max_revisions
+
 __all__ = [
     "AI_CALL_LIMIT_S",
+    "CLOSING_LEASE_S",
+    "DECISIONS",
     "DEADLINE_NOT_AFTER_TODAY",
     "ENQUEUE_FAILED",
     "INTERNAL_ERROR",
     "LEASE_S",
+    "MAX_REVISIONS",
     "NOT_STARTED",
     "REQUIREMENTS_DOUBLED",
     "REQUIREMENTS_INCOMPLETE",
+    "REVISIONS_USED_UP",
     "SLOTS",
     "STALLED",
     "STEP_MISMATCH",
+    "AICall",
     "BuildError",
     "BuildStatus",
     "BuildStep",
     "BuildView",
+    "Choice",
+    "Close",
+    "Closing",
+    "ClosingEvent",
     "CourseBuilderError",
     "CourseSettings",
+    "Decision",
+    "DecisionKind",
     "HandOver",
     "HandOverResult",
     "Launch",
+    "LaunchClose",
     "PeriodChoice",
     "Question",
+    "Revision",
+    "RevisionRecord",
+    "RevisionSource",
     "ScheduleChoice",
     "ScheduleView",
     "SlotChanges",
     "SlotTable",
     "Volume",
-    "confirm",
+    "WriteClosing",
+    "arrange_syllabus",
+    "close_by_turn",
+    "close_run",
     "deadline_not_after_today",
+    "decide",
+    "decision_args",
+    "diff_text",
     "doubled_slots",
+    "draw_map",
     "empty_slots",
     "find_conversation_course",
     "get_build",
     "get_schedule",
     "give_up",
     "hand_over",
-    "retry",
+    "lesson_count",
+    "outline_text",
+    "poll_build",
+    "read_decision",
+    "request_revision",
+    "revise_with_ai",
     "run",
+    "same_map",
+    "same_syllabus",
+    "schedule_text",
     "settings_text",
     "slot_qa_pairs",
     "slot_table_text",
+    "version_diff",
     "write_slots",
 ]

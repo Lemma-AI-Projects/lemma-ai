@@ -26,6 +26,7 @@ first character wrote nothing and closes nothing.
 
 import uuid
 from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Any, Literal
 
 from pydantic import ValidationError
@@ -218,19 +219,39 @@ async def answers_in(db: AsyncSession, *, conversation_id: uuid.UUID) -> list[di
     return [tool for tool in rows.scalars() if isinstance(tool, dict)]
 
 
+@dataclass(frozen=True)
+class Found:
+    """A questionnaire to answer: its card, its status, and the tool call
+    that sent it (its entry in the message's tool record; None when the
+    record doesn't have one)."""
+
+    card: dict[str, Any]
+    status: Status
+    call: dict[str, Any] | None
+
+
+def _sending_call(log: object, key: str) -> dict[str, Any] | None:
+    calls = log.get("calls") if isinstance(log, dict) else None
+    for call in calls or []:
+        if isinstance(call, dict) and (call.get("result") or {}).get("questionnaireId") == key:
+            return call
+    return None
+
+
 async def find_for_answer(
     db: AsyncSession, *, conversation_id: uuid.UUID, questionnaire_id: uuid.UUID
-) -> tuple[dict[str, Any], Status] | None:
+) -> Found | None:
     """The card of a questionnaire sent in this conversation, with its status
-    across the whole conversation (the rule of annotate); None when it isn't
-    there. One statement. Ownership of the conversation is checked by the
-    caller."""
+    across the whole conversation (the rule of annotate) and the call that
+    sent it; None when it isn't there. One statement. Ownership of the
+    conversation is checked by the caller."""
     key = str(questionnaire_id)
     card, answer, later = AiMessage, aliased(AiMessage), aliased(AiMessage)
     row = (
         await db.execute(
             select(
                 card.tool_json,
+                card.tool_log_json,
                 exists()
                 .where(
                     answer.conversation_id == card.conversation_id,
@@ -253,4 +274,4 @@ async def find_for_answer(
     if row is None:
         return None
     status: Status = "answered" if row.answered else "closed" if row.followed else "open"
-    return row.tool_json, status
+    return Found(card=row.tool_json, status=status, call=_sending_call(row.tool_log_json, key))

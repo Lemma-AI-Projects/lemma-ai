@@ -100,6 +100,7 @@ from core.aio import drain_protected_writes
 from core.config import settings
 from core.database import AsyncSessionLocal, engine
 from services import conversation_service, course_builder, questionnaire_service, tool_records
+from services import course_conversation_service as ccs
 from services.conversation_tool_service import TurnToolContext, build_global_tools
 from services.course_conversation_service import SlotState, slots_handler, submitted_questions
 from tests.course_builder import samples as s
@@ -352,9 +353,12 @@ def course_tools(
     conversation: Conversation, turn: Turn, user_id: uuid.UUID, state: SlotState
 ) -> list[ToolBinding]:
     ctx = TurnToolContext()
+    if conversation.started:
+        # As the live course chat once handed over: no slot table, no generic
+        # questionnaire, no hand-over.
+        return build_global_tools(user_id=user_id, conversation_id=None, ctx=ctx)
     tools = build_global_tools(user_id=user_id, conversation_id=None, ctx=ctx, questionnaire=True)
-    if not conversation.started:
-        tools.append(ToolBinding(spec=write_course_slots_spec(course_builder.SLOTS), handler=slots_handler(state)))
+    tools.append(ToolBinding(spec=write_course_slots_spec(course_builder.SLOTS), handler=slots_handler(state)))
     tools.append(start_binding(conversation, turn, ctx, state))
     return tools
 
@@ -390,10 +394,11 @@ async def run_turn(
             use_case = AIUseCase.COURSE_CHAT
             prompt_vars = {
                 "settings": settings_text,
-                "course_state": render_template(
-                    "course_state_running" if conversation.started else "course_state_asking", {"step": "画知识地图"}
+                "course_state": (
+                    ccs.progress_building("draw_map") if conversation.started else render_template("course_state_asking")
                 ),
                 "slot_table": state.text(),
+                "stage_guide": ccs.stage_guide("building" if conversation.started else "asking"),
             }
             tools = course_tools(conversation, turn, user_id, state)
         tools = tool_records.recording(tools, turn.calls)

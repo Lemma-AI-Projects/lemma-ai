@@ -5,7 +5,7 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from typing import Any
 
-from ai import ChatMessage, ToolBinding, ToolCall, ToolResult, ToolSpec
+from ai import ChatMessage, ToolBinding, ToolCall, ToolResult, ToolSpec, render_template
 from services import tool_records
 
 
@@ -137,3 +137,22 @@ def test_arguments_too_long_to_carry_are_replaced_by_a_note() -> None:
 def test_a_users_message_never_carries_calls() -> None:
     rows = [Row("user", "你好", None, {"calls": [{"tool": "x", "args": {}, "result": {}, "step": 1, "at": 0}]})]
     assert tool_records.history(rows)[0].tool_calls == []
+
+
+def test_a_system_notification_takes_the_place_of_a_user_message() -> None:
+    rows = [
+        Row("user", "想学物理"),
+        Row("assistant", "开始生成了。"),
+        Row("system", "【系统通知】课程生成好了。", {"type": "course_event", "courseId": "c", "event": "ready"}),
+        Row(
+            "assistant",
+            "好了，请过目。",
+            {"type": "questionnaire", "questionnaireId": "q-9", "questions": []},
+            {"calls": [{"tool": "ask_course_decision", "args": {}, "result": {"status": "sent", "kind": "review", "questionnaireId": "q-9"}, "step": 1, "at": 7}]},
+        ),
+    ]
+    history = tool_records.history(rows)
+    assert [m.role for m in history] == ["user", "assistant", "user", "assistant"]
+    assert history[2].content == "【系统通知】课程生成好了。"
+    # The course's own questionnaire tool is told what became of its card too.
+    assert history[3].tool_calls[0].result == {"status": "sent", "kind": "review", "now": render_template("tool_record_questionnaire_closed")}

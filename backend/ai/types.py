@@ -22,6 +22,8 @@ class AIUseCase(StrEnum):
     # 建课流程 (services/course_builder): one use case per AI call of the flow.
     COURSE_MAP_DRAW = "course_map_draw"
     COURSE_SYLLABUS = "course_syllabus"
+    # 按意见修改: the map and the syllabus revised after the user's words.
+    COURSE_REVISE = "course_revise"
 
 
 class PastToolCall(BaseModel):

@@ -9,14 +9,16 @@ import json
 import logging
 import uuid
 from collections.abc import Sequence
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import func, select, text, update
+from sqlalchemy import func, insert, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.database import AsyncSessionLocal, engine
+from core.transaction import transaction
 from models.ai_conversation import AiConversation, AiMessage
+from services import course_builder, course_deletion, course_library
 
 logger = logging.getLogger(__name__)
 
@@ -176,9 +178,72 @@ async def rename_conversation(
 async def delete_conversation(
     db: AsyncSession, conversation: AiConversation
 ) -> None:
-    # Hard delete by design; ai_messages rows go with it (FK CASCADE).
-    await db.delete(conversation)
-    await db.commit()
+    """Hard delete by design; ai_messages rows go with it (FK CASCADE). A
+    course conversation's course not confirmed yet is deleted with it, in
+    the same transaction: it can only be confirmed in its conversation. A
+    confirmed course stays."""
+    async with transaction(db):
+        if conversation.course_settings_json is not None:
+            course_id = await course_builder.find_conversation_course(
+                db, user_id=conversation.user_id, conversation_id=conversation.id
+            )
+            course = (
+                await course_library.get_course(db, user_id=conversation.user_id, course_id=course_id)
+                if course_id is not None
+                else None
+            )
+            if course is not None and course.confirmed_at is None and course.deleted_at is None:
+                await course_deletion.delete_course(db, user_id=conversation.user_id, course_id=course.id)
+        await db.delete(conversation)
+
+
+async def add_closing(
+    db: AsyncSession,
+    *,
+    conversation_id: uuid.UUID,
+    system_text: str,
+    system_tool: dict[str, Any],
+    assistant_text: str,
+    assistant_tool: dict[str, Any] | None,
+    tool_log: dict[str, Any] | None,
+    raw_parts: dict[str, Any] | None,
+) -> None:
+    """A course build's closing turn: the 系统通知 (role system, which the
+    model is shown in the user's place) and the course chat's answer, in the
+    caller's transaction scope (the build's task ends its run in the same
+    one). Nothing when the conversation is gone. Ownership is the caller's."""
+    found = (
+        await db.execute(select(AiConversation.id).where(AiConversation.id == conversation_id))
+    ).scalar_one_or_none()
+    if found is None:
+        return
+    at = datetime.now(UTC)
+    await db.execute(
+        insert(AiMessage),
+        [
+            {
+                "id": uuid.uuid4(),
+                "conversation_id": conversation_id,
+                "role": "system",
+                "content_text": system_text,
+                "raw_parts_json": None,
+                "tool_json": system_tool,
+                "tool_log_json": None,
+                "created_at": at,
+            },
+            {
+                "id": uuid.uuid4(),
+                "conversation_id": conversation_id,
+                "role": "assistant",
+                "content_text": assistant_text,
+                "raw_parts_json": raw_parts,
+                "tool_json": assistant_tool,
+                "tool_log_json": tool_log,
+                "created_at": at + timedelta(milliseconds=1),
+            },
+        ],
+    )
+    await db.execute(update(AiConversation).where(AiConversation.id == conversation_id).values(updated_at=func.now()))
 
 
 # One statement per case: the user is WAITING on this write (`done` is held

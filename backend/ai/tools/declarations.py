@@ -27,6 +27,8 @@ ASK_QUESTIONNAIRE = "ask_questionnaire"
 START_COURSE_GENERATION = "start_course_generation"
 WRITE_COURSE_SLOTS = "write_course_slots"
 READ_COURSE_OUTLINE = "read_course_outline"
+ASK_COURSE_DECISION = "ask_course_decision"
+REVISE_COURSE = "revise_course"
 
 # Limits in the descriptions are hints; schemas/questionnaire.py enforces them.
 _QUESTIONNAIRE_DESCRIPTION = (
@@ -129,6 +131,34 @@ def write_course_slots_spec(slots: Sequence[str]) -> ToolSpec:
                 },
             },
         },
+    )
+
+
+def ask_course_decision_spec() -> ToolSpec:
+    """ask_course_decision: the course's own questionnaire, fixed by the
+    program; no arguments."""
+    return ToolSpec(
+        name=ASK_COURSE_DECISION,
+        description=(
+            "发一份问卷请用户拿主意：课程生成好或改好以后，问他确认还是要改；生成或修改没有成功时，问他要不要再试。"
+            "问卷的题目和选项由系统按课程现在的情况定，不带参数。问卷一发出，这一轮就结束，之后不能再说话。"
+            "用户在问卷里点了确认、再试一次或不改了，系统照他的选择执行。"
+        ),
+        parameters={"type": "object", "properties": {}},
+    )
+
+
+def revise_course_spec() -> ToolSpec:
+    """revise_course: start revising after the user's words; no arguments
+    (the program takes his words verbatim)."""
+    return ToolSpec(
+        name=REVISE_COURSE,
+        description=(
+            "按用户的修改意见修改课程的知识地图和课表。只在用户这句话（他打的字，或他在过目问卷的「其他」里写的那句）"
+            "本身说清了要改什么时调用；是问题、闲话或说不清的，不要调用。"
+            "不带参数：系统取他这句话的原文交给修改的那一步，你不用转述。返回 started 才算开始修改。"
+        ),
+        parameters={"type": "object", "properties": {}},
     )
 
 

@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.transaction import limit_lock_wait
 from models.course_build import CourseBuild
-from services.course_builder.types import RunState
+from services.course_builder.types import RevisionRecord, RunState
 
 _B = CourseBuild
 _COLUMNS = (
@@ -28,6 +28,8 @@ _COLUMNS = (
     _B.lease_until,
     _B.error_code,
     _B.error_problems_json,
+    _B.revisions_json,
+    _B.closed_run_id,
     _B.updated_at,
     func.now().label("now"),
 )
@@ -39,6 +41,8 @@ class BuildRow:
     user_id: uuid.UUID
     conversation_id: uuid.UUID | None
     run: RunState
+    revisions: list[RevisionRecord]
+    closed_run_id: uuid.UUID | None
     updated_at: datetime
     now: datetime  # the database's clock at the read
 
@@ -73,6 +77,8 @@ async def read(
             error_code=row.error_code,
             error_problems=list(row.error_problems_json or []),
         ),
+        revisions=[RevisionRecord.model_validate(record) for record in row.revisions_json or []],
+        closed_run_id=row.closed_run_id,
         updated_at=row.updated_at,
         now=row.now,
     )
@@ -131,8 +137,32 @@ async def start_run(
     )
 
 
+async def claim_closing(db: AsyncSession, *, course_id: uuid.UUID, lease_s: float) -> None:
+    """The run owing its closing turn runs again under the same run_id, for
+    the closing only. The failure's findings are kept for when it fails again."""
+    await db.execute(
+        update(_B)
+        .where(_B.course_id == course_id)
+        .values(run_status="running", lease_until=_lease(lease_s), error_code=None)
+    )
+
+
 async def renew_lease(db: AsyncSession, *, course_id: uuid.UUID, lease_s: float) -> None:
     await db.execute(update(_B).where(_B.course_id == course_id).values(lease_until=_lease(lease_s)))
+
+
+async def set_revisions(db: AsyncSession, *, course_id: uuid.UUID, revisions: list[RevisionRecord]) -> None:
+    """The whole list, under the caller's row lock."""
+    await db.execute(
+        update(_B)
+        .where(_B.course_id == course_id)
+        .values(revisions_json=[record.model_dump(mode="json") for record in revisions])
+    )
+
+
+async def mark_closed(db: AsyncSession, *, course_id: uuid.UUID, run_id: uuid.UUID) -> None:
+    """This run's closing turn is written (or no longer owed)."""
+    await db.execute(update(_B).where(_B.course_id == course_id).values(closed_run_id=run_id))
 
 
 async def finish_run(db: AsyncSession, *, course_id: uuid.UUID) -> None:

@@ -1,11 +1,14 @@
-"""The actions on a build: the hand-over from the course chat, read, retry,
-confirm (with placing into the schedule), and the course's schedule.
+"""The actions on a build: the hand-over from the course chat, read (and
+the poll that claims an owed closing turn), what the user picked in a
+decision questionnaire (confirm with placing into the schedule, try again,
+keep the previous version), a revision request, and the course's schedule.
 
 Starting a run never calls AI here: the action records the run (running,
 new run_id, lease) in its transaction and, after the commit, hands
 (course_id, run_id) to `launch` — the caller passes the Celery enqueue in,
 since this package may not import tasks. If enqueueing fails the run is
-recorded as failed (enqueue_failed) and the page offers retry.
+recorded as failed (enqueue_failed); it then owes its closing turn, which
+the next poll claims.
 
 Lock order everywhere: course_builds row -> course row -> schedule lock.
 """
@@ -14,7 +17,7 @@ import asyncio
 import logging
 import uuid
 from collections.abc import Callable
-from datetime import date
+from datetime import UTC, date, datetime
 
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -27,24 +30,40 @@ from services.course_builder.errors import (
     ENQUEUE_FAILED,
     REQUIREMENTS_DOUBLED,
     REQUIREMENTS_INCOMPLETE,
+    REVISIONS_USED_UP,
+    STALLED,
     STEP_MISMATCH,
     CourseBuilderError,
 )
-from services.course_builder.runner import LEASE_S, give_up
+from services.course_builder.review import Choice, DecisionKind
+from services.course_builder.runner import CLOSING_LEASE_S, LEASE_S, give_up
 from services.course_builder.settings import (
     choice_from_plan,
     deadline_not_after_today,
     plan_from_choice,
+    plan_line,
     settings_lines,
 )
-from services.course_builder.steps import current_step, facts_of, page_status
+from services.course_builder.steps import (
+    closing_owed,
+    current_step,
+    facts_of,
+    is_ai_step,
+    owed_closing_code,
+    page_status,
+)
 from services.course_builder.types import (
     BuildError,
+    BuildStep,
     BuildView,
     CourseSettings,
     HandOver,
     HandOverResult,
+    RevisionRecord,
+    RevisionSource,
     ScheduleView,
+    pending_revision,
+    revisions_done,
 )
 from services.course_library import COURSE_NOT_FOUND, CourseInfo, CourseLibraryError
 from services.product_params import COURSE_BUILDER
@@ -53,6 +72,8 @@ logger = logging.getLogger("lemma.course_builder.flow")
 
 Launch = Callable[[uuid.UUID, uuid.UUID], None]
 """Enqueue the task for (course_id, run_id). Synchronous; run off the event loop."""
+LaunchClose = Callable[[uuid.UUID, uuid.UUID, str | None], None]
+"""Enqueue the closing-only task for (course_id, run_id, failure code)."""
 
 
 async def _course(db: AsyncSession, *, user_id: uuid.UUID, course_id: uuid.UUID) -> CourseInfo:
@@ -74,9 +95,24 @@ async def _locked(
 async def _launch(course_id: uuid.UUID, run_id: uuid.UUID, launch: Launch) -> None:
     try:
         await asyncio.to_thread(launch, course_id, run_id)
-    except Exception:  # noqa: BLE001 — broker down / misconfigured: the page offers retry
+    except Exception:  # noqa: BLE001 — broker down / misconfigured: the next poll claims its closing
         logger.exception("enqueue failed for course %s run %s", course_id, run_id)
         await give_up(course_id, run_id, code=ENQUEUE_FAILED)
+
+
+def _step_and_status(row: store.BuildRow, course: CourseInfo) -> tuple[BuildStep, str]:
+    step = current_step(facts_of(course, row.revisions))
+    return step, page_status(step, row.run, now=row.now)[0]
+
+
+def _owed(row: store.BuildRow, step: BuildStep) -> bool:
+    return closing_owed(
+        step,
+        row.run,
+        closed_run_id=row.closed_run_id,
+        has_conversation=row.conversation_id is not None,
+        now=row.now,
+    )
 
 
 def settings_text(settings: CourseSettings) -> str:
@@ -85,6 +121,11 @@ def settings_text(settings: CourseSettings) -> str:
     return settings_lines(
         settings.volume, plan_from_choice(settings.schedule), COURSE_BUILDER.volume_point_ranges
     )
+
+
+def schedule_text(settings: CourseSettings) -> str:
+    """The schedule line of the course settings (每…学；一共…, or 不排期)."""
+    return plan_line(plan_from_choice(settings.schedule))
 
 
 async def find_conversation_course(
@@ -156,49 +197,85 @@ async def hand_over(
     return HandOverResult(course_id=course_id, started=True)
 
 
-async def get_build(db: AsyncSession, *, user_id: uuid.UUID, course_id: uuid.UUID) -> BuildView:
-    """建课状态: two statements (build row, course)."""
-    row = await store.read(db, course_id=course_id, user_id=user_id)
-    if row is None:
-        raise CourseLibraryError(COURSE_NOT_FOUND)
-    course = await _course(db, user_id=user_id, course_id=course_id)
-
-    step = current_step(facts_of(course))
+def _view(row: store.BuildRow, course: CourseInfo) -> BuildView:
+    step = current_step(facts_of(course, row.revisions))
     status, code = page_status(step, row.run, now=row.now)
     error = None
     if code is not None:
         stored = row.run.status == "failed" and code == row.run.error_code
         error = BuildError(code=code, problems=row.run.error_problems if stored else [])
+    pending = pending_revision(row.revisions)
     return BuildView(
-        course_id=course_id,
+        course_id=row.course_id,
         conversation_id=row.conversation_id,
         step=step,
         status=status,
         error=error,
         updated_at=row.updated_at,
+        revisions_done=revisions_done(row.revisions),
+        revision_request=pending.words if pending is not None else None,
+        closing_owed=_owed(row, step),
     )
 
 
-async def retry(
-    db: AsyncSession, *, user_id: uuid.UUID, course_id: uuid.UUID, launch: Launch
+async def get_build(db: AsyncSession, *, user_id: uuid.UUID, course_id: uuid.UUID) -> BuildView:
+    """建课状态: two statements (build row, course). Reads only."""
+    row = await store.read(db, course_id=course_id, user_id=user_id)
+    if row is None:
+        raise CourseLibraryError(COURSE_NOT_FOUND)
+    return _view(row, await _course(db, user_id=user_id, course_id=course_id))
+
+
+async def poll_build(
+    db: AsyncSession, *, user_id: uuid.UUID, course_id: uuid.UUID, launch_close: LaunchClose
 ) -> BuildView:
-    """Only when the build shows failed: a new run from the current step.
-    Otherwise (already running, waiting for the user, done) nothing changes."""
-    run_id: uuid.UUID | None = None
+    """建课状态 as the page polls it. When the last run owes its closing turn
+    (it failed, or its lease ran out, without one), this poll claims it:
+    under the row lock the run is marked running again (same run_id, a
+    closing lease) and, after the commit, the closing-only task is enqueued
+    with why the run ended. Polls within that lease see running and enqueue
+    nothing; a claimed closing that dies too is claimed again after its
+    lease. Otherwise it is get_build."""
+    view = await get_build(db, user_id=user_id, course_id=course_id)
+    if not view.closing_owed:
+        return view
+    claimed: tuple[uuid.UUID, str | None] | None = None
     async with transaction(db):
         row, course = await _locked(db, user_id=user_id, course_id=course_id)
-        status, _ = page_status(current_step(facts_of(course)), row.run, now=row.now)
-        if status == "failed":
-            run_id = uuid.uuid4()
-            await store.start_run(db, course_id=course_id, run_id=run_id, lease_s=LEASE_S)
-    if run_id is not None:
-        await _launch(course_id, run_id, launch)
+        step = current_step(facts_of(course, row.revisions))
+        if _owed(row, step) and row.run.run_id is not None:
+            claimed = (row.run.run_id, owed_closing_code(row.run, now=row.now))
+            await store.claim_closing(db, course_id=course_id, lease_s=CLOSING_LEASE_S)
+    if claimed is not None:
+        run_id, code = claimed
+        try:
+            await asyncio.to_thread(launch_close, course_id, run_id, code)
+        except Exception:  # noqa: BLE001 — broker down: still owed, the next poll claims it again
+            logger.exception("enqueue of the closing failed for course %s run %s", course_id, run_id)
+            await give_up(course_id, run_id, code=code or ENQUEUE_FAILED)
     return await get_build(db, user_id=user_id, course_id=course_id)
 
 
-async def confirm(
-    db: AsyncSession, *, user_id: uuid.UUID, course_id: uuid.UUID, today: date
-) -> BuildView:
+async def close_by_turn(db: AsyncSession, *, user_id: uuid.UUID, course_id: uuid.UUID) -> None:
+    """A turn of the conversation sent the decision questionnaire while the
+    last run owed its closing turn: that turn is its closing. The run is
+    marked closed, and one still marked running past its lease ends (at
+    review finished, at an AI step failed as stalled). Nothing when no
+    closing is owed."""
+    async with transaction(db):
+        row, course = await _locked(db, user_id=user_id, course_id=course_id)
+        step = current_step(facts_of(course, row.revisions))
+        if not _owed(row, step) or row.run.run_id is None:
+            return
+        await store.mark_closed(db, course_id=course_id, run_id=row.run.run_id)
+        if row.run.status == "running":
+            if is_ai_step(step):
+                await store.fail_run(db, course_id=course_id, code=STALLED, problems=[])
+            else:
+                await store.finish_run(db, course_id=course_id)
+
+
+async def _confirm(db: AsyncSession, *, user_id: uuid.UUID, course_id: uuid.UUID, today: date) -> None:
     """确认 and 排进日程 as one transaction scope, in this order: lock the
     build row; the step must be review (or done: confirming again); 确认
     (locks the course row); 排进日程 (takes the schedule lock; nothing to do
@@ -208,12 +285,97 @@ async def confirm(
     again, which leaves placed tasks as they are."""
     async with transaction(db):
         row, course = await _locked(db, user_id=user_id, course_id=course_id)
-        if current_step(facts_of(course)) not in ("review", "done"):
+        if current_step(facts_of(course, row.revisions)) not in ("review", "done"):
             raise CourseBuilderError(STEP_MISMATCH)
         await course_library.confirm_course(db, user_id=user_id, course_id=course_id)
         await course_scheduling.place_into_schedule(
             db, user_id=user_id, course_id=course_id, today=today
         )
+
+
+async def _retry(
+    db: AsyncSession, *, user_id: uuid.UUID, course_id: uuid.UUID, kind: DecisionKind, launch: Launch
+) -> None:
+    """再试一次: a new run from the step that failed — the build (kind retry)
+    or the revision, with the same request (kind revise_failed). Refused with
+    step_mismatch unless the build shows failed at such a step."""
+    async with transaction(db):
+        row, course = await _locked(db, user_id=user_id, course_id=course_id)
+        step, status = _step_and_status(row, course)
+        expected = ("revise",) if kind == "revise_failed" else ("draw_map", "arrange_syllabus")
+        if status != "failed" or step not in expected:
+            raise CourseBuilderError(STEP_MISMATCH)
+        run_id = uuid.uuid4()
+        await store.start_run(db, course_id=course_id, run_id=run_id, lease_s=LEASE_S)
+    await _launch(course_id, run_id, launch)
+
+
+async def _keep_previous(db: AsyncSession, *, user_id: uuid.UUID, course_id: uuid.UUID) -> None:
+    """不改了，用上一版: the failed revision's request is dropped and the
+    build is back at review. Refused with step_mismatch unless the build
+    shows failed at the revision."""
+    async with transaction(db):
+        row, course = await _locked(db, user_id=user_id, course_id=course_id)
+        step, status = _step_and_status(row, course)
+        pending = pending_revision(row.revisions)
+        if status != "failed" or step != "revise" or pending is None:
+            raise CourseBuilderError(STEP_MISMATCH)
+        dropped = pending.model_copy(update={"outcome": "dropped", "run_id": row.run.run_id})
+        await store.set_revisions(db, course_id=course_id, revisions=[*row.revisions[:-1], dropped])
+        await store.finish_run(db, course_id=course_id)
+
+
+async def decide(
+    db: AsyncSession,
+    *,
+    user_id: uuid.UUID,
+    course_id: uuid.UUID,
+    kind: DecisionKind,
+    choice: Choice,
+    today: date,
+    launch: Launch,
+) -> BuildView:
+    """What the user picked in a decision questionnaire, carried out: confirm
+    (kind review), retry (retry / revise_failed), keep_previous
+    (revise_failed). Anything else, or a pick that doesn't fit the build any
+    more, is refused with step_mismatch and changes nothing; confirming while
+    the schedule stays locked is resource_busy."""
+    if choice == "confirm" and kind == "review":
+        await _confirm(db, user_id=user_id, course_id=course_id, today=today)
+    elif choice == "retry" and kind in ("retry", "revise_failed"):
+        await _retry(db, user_id=user_id, course_id=course_id, kind=kind, launch=launch)
+    elif choice == "keep_previous" and kind == "revise_failed":
+        await _keep_previous(db, user_id=user_id, course_id=course_id)
+    else:
+        raise CourseBuilderError(STEP_MISMATCH)
+    return await get_build(db, user_id=user_id, course_id=course_id)
+
+
+async def request_revision(
+    db: AsyncSession,
+    *,
+    user_id: uuid.UUID,
+    course_id: uuid.UUID,
+    words: str,
+    source: RevisionSource,
+    launch: Launch,
+) -> BuildView:
+    """A revision request, the user's words verbatim: recorded and a new run
+    started (step revise) in one scope, enqueued after the commit. Only at
+    review with nothing running (step_mismatch), and only while revisions
+    are left (revisions_used_up)."""
+    async with transaction(db):
+        row, course = await _locked(db, user_id=user_id, course_id=course_id)
+        step, status = _step_and_status(row, course)
+        if step != "review" or status != "waiting_user":
+            raise CourseBuilderError(STEP_MISMATCH)
+        if revisions_done(row.revisions) >= COURSE_BUILDER.max_revisions:
+            raise CourseBuilderError(REVISIONS_USED_UP)
+        record = RevisionRecord(words=words, source=source, at=datetime.now(UTC))
+        await store.set_revisions(db, course_id=course_id, revisions=[*row.revisions, record])
+        run_id = uuid.uuid4()
+        await store.start_run(db, course_id=course_id, run_id=run_id, lease_s=LEASE_S)
+    await _launch(course_id, run_id, launch)
     return await get_build(db, user_id=user_id, course_id=course_id)
 
 

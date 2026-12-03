@@ -201,7 +201,7 @@ def test_default_routes_one_tested_line_per_use_case(monkeypatch):
                 ("aihubmix", "deepseek-v4.1-flash-1017", 60),
             ]
         # The two 建课 calls: AiHubMix only, with room for long structured answers.
-        build = {AIUseCase.COURSE_MAP_DRAW: 180, AIUseCase.COURSE_SYLLABUS: 180}
+        build = {AIUseCase.COURSE_MAP_DRAW: 180, AIUseCase.COURSE_SYLLABUS: 180, AIUseCase.COURSE_REVISE: 180}
         assert {use_case for use_case in AIUseCase if use_case.value.startswith("course_")} == {
             AIUseCase.COURSE_CHAT,
             *build,

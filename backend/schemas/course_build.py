@@ -61,13 +61,15 @@ class BuildErrorOut(_Wire):
 
 
 class BuildOut(_Wire):
-    """建课状态. Poll every ~2 s while status is running."""
+    """建课状态. Poll every ~2 s while status is running. review + running:
+    the content is there, the closing turn in the conversation is still
+    being written."""
 
     course_id: uuid.UUID
     # The 课程生成模式 conversation the course was handed over from (null
     # for courses built before conversations, or once it is deleted).
     conversation_id: uuid.UUID | None
-    step: Literal["draw_map", "arrange_syllabus", "review", "done"]
+    step: Literal["draw_map", "arrange_syllabus", "revise", "review", "done"]
     status: Literal["running", "waiting_user", "failed", "done"]
     error: BuildErrorOut | None
     updated_at: datetime
