@@ -1,7 +1,10 @@
 """Storage of build records (course_builds). The only module touching the
 table. Reads select columns (always fresh) together with the database's
 now(), so lease checks use one clock whichever machine reads. Writes are
-Core statements inside the caller's transaction scope."""
+Core statements inside the caller's transaction scope.
+
+work_json is no longer read or written (the map draft it held went away
+with the cross check); the column stays until a later revision drops it."""
 
 import uuid
 from dataclasses import dataclass
@@ -13,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.transaction import limit_lock_wait
 from models.course_build import CourseBuild
-from services.course_builder.types import RunState, Work
+from services.course_builder.types import RunState
 
 _B = CourseBuild
 _COLUMNS = (
@@ -25,7 +28,6 @@ _COLUMNS = (
     _B.lease_until,
     _B.error_code,
     _B.error_problems_json,
-    _B.work_json,
     _B.updated_at,
     func.now().label("now"),
 )
@@ -37,7 +39,6 @@ class BuildRow:
     user_id: uuid.UUID
     conversation_id: uuid.UUID | None
     run: RunState
-    work: Work
     updated_at: datetime
     now: datetime  # the database's clock at the read
 
@@ -72,7 +73,6 @@ async def read(
             error_code=row.error_code,
             error_problems=list(row.error_problems_json or []),
         ),
-        work=Work.model_validate(row.work_json or {}),
         updated_at=row.updated_at,
         now=row.now,
     )
@@ -155,10 +155,3 @@ async def fail_run(
         .values(run_status="failed", lease_until=None, error_code=code, error_problems_json=problems or None)
     )
 
-
-async def save_work(db: AsyncSession, *, course_id: uuid.UUID, work: Work) -> None:
-    await db.execute(
-        update(_B)
-        .where(_B.course_id == course_id)
-        .values(work_json=work.model_dump(mode="json", exclude_none=True))
-    )

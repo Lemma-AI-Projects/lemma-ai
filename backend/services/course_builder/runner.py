@@ -27,10 +27,10 @@ from core.database import AsyncSessionLocal
 from core.errors import BusinessError
 from core.transaction import transaction
 from services import course_library
-from services.course_builder import ai_steps, cross_check, settings, store, texts
+from services.course_builder import ai_steps, settings, store, texts
 from services.course_builder.errors import INTERNAL_ERROR, AIStepFailed
 from services.course_builder.steps import current_step, facts_of, is_ai_step
-from services.course_builder.types import BuildStep, Work
+from services.course_builder.types import BuildStep
 from services.course_library import CourseInfo, EdgeInput, KnowledgeMapInput
 from services.product_params import COURSE_BUILDER
 
@@ -38,9 +38,9 @@ logger = logging.getLogger("lemma.course_builder.runner")
 
 # Infrastructure constants. One AI call (redos included) may take at most
 # AI_CALL_LIMIT_S: a drawing call is allowed 180 s and two redos may follow a
-# failed check, so 600 s. The lease is renewed before every call and outlasts
-# one call plus its write, so a dead task shows as stalled after at most
-# LEASE_S.
+# failed check, so 600 s. Each step makes one call; the lease is renewed
+# before it and outlasts the call plus its write, so a dead task shows as
+# stalled after at most LEASE_S.
 AI_CALL_LIMIT_S = 600.0
 LEASE_S = 660.0
 
@@ -49,26 +49,13 @@ RANGES = COURSE_BUILDER.volume_point_ranges
 Write = Callable[[AsyncSession, store.BuildRow], Awaitable[None]]
 
 
-class _Fenced(Exception):
-    """The run is no longer ours: stop and write nothing."""
-
-
 @dataclass(frozen=True)
 class _Context:
     course_id: uuid.UUID
     run_id: uuid.UUID
     call: ai_steps.Call
     course: CourseInfo
-    work: Work
     knowledge_map: KnowledgeMapInput | None
-
-    async def renew(self) -> None:
-        """Renew the lease between two AI calls of one step."""
-        async with AsyncSessionLocal() as db, transaction(db):
-            row = await store.read(db, course_id=self.course_id, lock=True)
-            if not _ours(row, self.run_id):
-                raise _Fenced
-            await store.renew_lease(db, course_id=self.course_id, lease_s=LEASE_S)
 
 
 def _ours(row: store.BuildRow | None, run_id: uuid.UUID) -> bool:
@@ -91,7 +78,10 @@ def _need(ctx: _Context) -> str:
 
 
 async def _draw_map(ctx: _Context) -> Write:
-    map_one = await _ai(
+    """The map that passed the structure check goes straight into the course
+    library (which checks it once more as it writes). Whether the order of
+    its edges makes sense is not checked by anything."""
+    knowledge_map = await _ai(
         ai_steps.draw_map(
             ctx.call,
             need=_need(ctx),
@@ -101,43 +91,9 @@ async def _draw_map(ctx: _Context) -> Write:
     )
 
     async def write(db: AsyncSession, row: store.BuildRow) -> None:
-        work = row.work.model_copy(update={"map_draft": map_one})
-        await store.save_work(db, course_id=row.course_id, work=work)
-
-    return write
-
-
-async def _cross_check_map(ctx: _Context) -> Write:
-    map_one = ctx.work.map_draft
-    if map_one is None:
-        raise AIStepFailed(INTERNAL_ERROR, ["地图草稿不见了"])
-    point_range = RANGES[ctx.course.volume]
-    need = _need(ctx)
-    map_two = await _ai(
-        ai_steps.redraw_edges(ctx.call, need=need, points=list(map_one.points), point_range=point_range)
-    )
-    gaps = cross_check.diff(cross_check.edges_of(map_one), cross_check.edges_of(map_two))
-    final = map_one
-    if gaps:
-        await ctx.renew()
-        final = await _ai(
-            ai_steps.rule_gaps(
-                ctx.call,
-                need=need,
-                volume_line=settings.volume_line(ctx.course.volume, RANGES),
-                point_range=point_range,
-                map_one=map_one,
-                gaps=gaps,
-            )
-        )
-    logger.info("course %s: cross check found %d gap(s)", ctx.course_id, len(gaps))
-
-    async def write(db: AsyncSession, row: store.BuildRow) -> None:
         await course_library.write_knowledge_map(
-            db, user_id=row.user_id, course_id=row.course_id, knowledge_map=final
+            db, user_id=row.user_id, course_id=row.course_id, knowledge_map=knowledge_map
         )
-        work = row.work.model_copy(update={"map_draft": None})
-        await store.save_work(db, course_id=row.course_id, work=work)
 
     return write
 
@@ -165,7 +121,6 @@ async def _arrange_syllabus(ctx: _Context) -> Write:
 
 _STEPS: dict[str, Callable[[_Context], Awaitable[Write]]] = {
     "draw_map": _draw_map,
-    "cross_check_map": _cross_check_map,
     "arrange_syllabus": _arrange_syllabus,
 }
 
@@ -197,7 +152,7 @@ async def _prepare(course_id: uuid.UUID, run_id: uuid.UUID) -> tuple[BuildStep, 
         if course is None or course.deleted_at is not None:
             await store.finish_run(db, course_id=course_id)
             return "deleted"
-        step = current_step(facts_of(course, row.work))
+        step = current_step(facts_of(course))
         if not is_ai_step(step):
             await store.finish_run(db, course_id=course_id)
             return step
@@ -208,7 +163,7 @@ async def _prepare(course_id: uuid.UUID, run_id: uuid.UUID) -> tuple[BuildStep, 
             else None
         )
     call = ai_steps.Call(course_id=course_id, user_id=row.user_id, retries=COURSE_BUILDER.check_retries)
-    return step, _Context(course_id, run_id, call, course, row.work, knowledge_map)
+    return step, _Context(course_id, run_id, call, course, knowledge_map)
 
 
 async def _write(course_id: uuid.UUID, run_id: uuid.UUID, step: BuildStep, write: Write) -> str | None:
@@ -219,7 +174,7 @@ async def _write(course_id: uuid.UUID, run_id: uuid.UUID, step: BuildStep, write
             if row is None or not _ours(row, run_id):
                 return "fenced"
             course = await course_library.get_course(db, user_id=row.user_id, course_id=course_id)
-            if course is None or current_step(facts_of(course, row.work)) != step:
+            if course is None or current_step(facts_of(course)) != step:
                 # Another delivery of this run got there first.
                 return "stale"
             await write(db, row)
@@ -253,8 +208,6 @@ async def run(course_id: uuid.UUID, run_id: uuid.UUID) -> str:
             logger.info("course %s: %s failed (%s)", course_id, step, failure.code)
             await give_up(course_id, run_id, code=failure.code, problems=failure.problems)
             return "failed"
-        except _Fenced:
-            return "fenced"
         ended = await _write(course_id, run_id, step, write)
         if ended is not None:
             return ended

@@ -21,7 +21,7 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from httpx import ASGITransport, AsyncClient
-from pydantic_ai.messages import ModelMessage, ModelRequest, UserPromptPart
+from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, ToolCallPart, ToolReturnPart, UserPromptPart
 from pydantic_ai.models.function import AgentInfo, DeltaToolCall, FunctionModel
 from sqlalchemy import delete, select
 
@@ -95,6 +95,19 @@ class Model:
 
     def last_tool_names(self) -> list[str]:
         return [tool.name for tool in self.seen[-1][1].function_tools]
+
+    def replayed(self, index: int = -1) -> list[tuple[str, Any, Any]]:
+        """(tool, arguments, return) of every tool call in the history a
+        request was sent, oldest first."""
+        messages, _ = self.seen[index]
+        calls = {p.tool_call_id: p for m in messages if isinstance(m, ModelResponse) for p in m.parts if isinstance(p, ToolCallPart)}
+        returns = [p for m in messages if isinstance(m, ModelRequest) for p in m.parts if isinstance(p, ToolReturnPart)]
+        return [(r.tool_name, calls[r.tool_call_id].args, r.content) for r in returns if r.tool_call_id in calls]
+
+    def shape(self, index: int = -1) -> list[str]:
+        """The history a request was sent, one word per part."""
+        messages, _ = self.seen[index]
+        return [f"{m.kind}:{part.part_kind}" for m in messages for part in m.parts]
 
 
 def ask(*titles: str, multiple: tuple[str, ...] = ()) -> tuple[str, dict[str, Any]]:
@@ -177,8 +190,19 @@ async def scenario(client: AsyncClient, model: Model, user: CurrentUser, created
     check([r.role for r in rows] == ["user", "assistant"], "the pair is written")
     check(rows[1].content_text == "先了解一下你的情况。" and rows[1].tool_json == card, "assistant text is what came before the call; tool_json is the card")
     check((rows[1].raw_parts_json or {}).get("messages", [{}])[-1].get("kind") == "request", "raw_parts keeps the unsent tool return")
+    log = rows[1].tool_log_json or {}
+    check(
+        [c["tool"] for c in log.get("calls", [])] == ["ask_questionnaire"]
+        and log["calls"][0]["args"]["questions"][0]["title"] == "你现在掌握到什么程度？"
+        and log["calls"][0]["result"] == {"status": "sent", "questionnaireId": card["questionnaireId"]}
+        and (log["calls"][0]["step"], log["calls"][0]["at"]) == (1, len("先了解一下你的情况。"))
+        and "silent" not in log,
+        "the tool record is written with the turn: the call as given, its return, where it sat",
+    )
+    check(rows[0].tool_log_json is None, "the user message has no tool record")
     listed = await messages_of(client, conversation_id)
     check(listed[1]["tool"]["status"] == "open", "GET messages: the card is open")
+    check(not any("tool_log" in key.lower().replace("_", "") or key == "toolLog" for key in listed[1]), f"GET messages does not return the tool record ({sorted(listed[1])})")
 
     section("2. answering: the model reads the answer as text; the user message keeps questions and answers")
     model.queue(["收到，按你的情况来。"])
@@ -189,6 +213,20 @@ async def scenario(client: AsyncClient, model: Model, user: CurrentUser, created
         return
     prompt = model.last_prompt()
     check(prompt.startswith("【问卷回答】") and "回答：选项甲；旋转数组（自己写的）" in prompt, "the model read the written-out answer")
+    check(
+        model.shape() == ["request:user-prompt", "response:text", "response:tool-call", "request:tool-return", "request:user-prompt"],
+        f"the turn before is replayed as it happened: its text, the call, the return, then this answer ({model.shape()})",
+    )
+    replayed = model.replayed()
+    check(
+        len(replayed) == 1
+        and replayed[0][0] == "ask_questionnaire"
+        and [q["title"] for q in replayed[0][1]["questions"]] == ["你现在掌握到什么程度？", "想重点练哪几类？"]
+        and replayed[0][2]["status"] == "sent"
+        and replayed[0][2]["now"].startswith("用户已交")
+        and "questionnaireId" not in replayed[0][2],
+        f"the replayed call keeps its arguments; its return says the questionnaire was answered ({replayed[0][2] if replayed else None})",
+    )
     rows = await rows_of(conversation_id)
     user_tool = rows[2].tool_json or {}
     check(rows[2].role == "user" and rows[2].content_text == prompt, "the user message's text is the written-out answer")
@@ -221,6 +259,7 @@ async def scenario(client: AsyncClient, model: Model, user: CurrentUser, created
     second = tool_of(stream)
     rows = await rows_of(conversation_id)
     check(rows[-1].content_text == FALLBACK and rows[-1].tool_json == second, "written with the fallback sentence and the card")
+    check((rows[-1].tool_log_json or {}).get("silent") is True, "the tool record says the model itself said nothing")
 
     status, _, _, body = await post_chat(
         client, {"conversationId": conversation_id, "questionnaireAnswer": {"questionnaireId": second["questionnaireId"], "answers": {"q9": ["x"]}}}
@@ -230,7 +269,19 @@ async def scenario(client: AsyncClient, model: Model, user: CurrentUser, created
     section("5. typing instead of answering: the model is told a questionnaire is open")
     model.queue(["好，先回答你这个。"])
     status, _, stream, _ = await post_chat(client, {"conversationId": conversation_id, "messages": [{"role": "user", "content": "等等，先问个别的"}]})
-    check(status == 200 and "他还没有交" in model.last_instructions() and "要几道题？" in model.last_instructions(), "the open questionnaire is in the instructions")
+    check(status == 200 and "他还没有交" in model.last_instructions(), "the instructions say a questionnaire is open")
+    check("要几道题？" not in model.last_instructions(), "its questions are not repeated in the instructions")
+    replayed = model.replayed()
+    check(
+        [r[2].get("now", "")[:3] for r in replayed] == ["用户已", "还没交"]
+        and replayed[-1][1]["questions"][0]["title"] == "要几道题？",
+        f"they are in the history: the replayed call, its return saying it is still open ({[r[2].get('now') for r in replayed]})",
+    )
+    shape = model.shape()
+    check(
+        shape[-3:] == ["response:tool-call", "request:tool-return", "request:user-prompt"] and FALLBACK not in str(model.seen[-1][0]),
+        "the silent turn is replayed without the fallback sentence",
+    )
     listed = await messages_of(client, conversation_id)
     check([m["tool"]["status"] for m in listed if m["tool"] and m["tool"]["type"] == "questionnaire"] == ["answered", "open"], "it stays open")
 
@@ -246,6 +297,10 @@ async def scenario(client: AsyncClient, model: Model, user: CurrentUser, created
     )
     check(status == 409 and body["detail"] == "questionnaire_closed", f"answering the superseded one: {status} {body}")
     check(third["questionnaireId"] != second["questionnaireId"], "the new one has its own id")
+    model.queue(["好的。"])
+    await post_chat(client, {"conversationId": conversation_id, "messages": [{"role": "user", "content": "先不答"}]})
+    states = [r[2].get("now", "")[:3] for r in model.replayed()]
+    check(states == ["用户已", "已作废", "还没交"], f"the three states in the replayed returns: answered, replaced, open ({states})")
 
     section("7. a stop right after the card still keeps the turn")
     model.queue([ask("还想加点什么？")])
@@ -264,6 +319,14 @@ async def scenario(client: AsyncClient, model: Model, user: CurrentUser, created
     await drain_protected_writes()
     rows = await rows_of(conversation_id)
     check(rows[-1].role == "assistant" and rows[-1].content_text == FALLBACK and (rows[-1].tool_json or {}).get("type") == "questionnaire", "written with the fallback sentence and the card")
+    stopped = rows[-1].tool_log_json or {}
+    check(
+        rows[-1].raw_parts_json is None and [c["tool"] for c in stopped.get("calls", [])] == ["ask_questionnaire"] and stopped.get("silent") is True,
+        "the stopped turn has no serialized turn, and still has its tool record",
+    )
+    model.queue(["好的。"])
+    await post_chat(client, {"conversationId": conversation_id, "messages": [{"role": "user", "content": "继续"}]})
+    check(model.replayed()[-1][1]["questions"][0]["title"] == "还想加点什么？", "the stopped turn's call is replayed on the next turn")
 
     section("8. the switch off: ordinary chat has no questionnaire tool")
     settings.chat_questionnaire_enabled = False
@@ -276,6 +339,7 @@ async def scenario(client: AsyncClient, model: Model, user: CurrentUser, created
     model.queue(["普通回答。"])
     await post_chat(client, {"conversationId": other_id, "messages": [{"role": "user", "content": "再问一句"}]})
     check("ask_questionnaire" in model.last_tool_names(), "switched on: the tool is there")
+    check(model.shape() == ["request:user-prompt", "response:text", "request:user-prompt"], "a conversation without tool calls reaches the model as text only, as before")
 
 
 async def main() -> int:

@@ -29,13 +29,17 @@ Handlers never raise for business failures — they return structured statuses
 tool loop instead of killing the stream.
 
 The questionnaire (ask_questionnaire) is bound when CHAT_QUESTIONNAIRE_ENABLED
-is on, and always in the course chat, which passes the slots its questions
-may name. Its card ends the turn (end_turn) and stands on its own
-(fallback_text): the user answers it next.
+is on, and always in the course chat. It is the same tool everywhere: its
+card ends the turn (end_turn) and stands on its own (fallback_text); the
+user answers it next.
+
+What later turns are shown of a call (ToolResult.record, kept by
+services/tool_records.py) leaves the large content out: a skill's full text,
+a graph's expressions. A note in its place says so.
 """
 
 import uuid
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 
 from pydantic import BaseModel, ValidationError
@@ -116,7 +120,7 @@ def build_global_tools(
     user_id: uuid.UUID,
     conversation_id: uuid.UUID | None,
     ctx: TurnToolContext | None = None,
-    questionnaire_slots: Sequence[str] | None = None,
+    questionnaire: bool = False,
 ) -> list[ToolBinding]:
     """The plugin ToolBindings for one turn.
 
@@ -125,8 +129,8 @@ def build_global_tools(
     message tool_json carries the link.
 
     `ctx` lets a caller bind more tools that share this turn's card slot;
-    `questionnaire_slots` (the course chat) binds the questionnaire with a
-    slot on every question, whatever the setting says.
+    `questionnaire` (the course chat) binds the questionnaire whatever the
+    setting says.
     """
     ctx = ctx if ctx is not None else TurnToolContext()
 
@@ -140,7 +144,10 @@ def build_global_tools(
             )
             return
         ctx.loaded_skills.add(name)
-        yield ToolResult(response={"status": "loaded", "skill": _wrapped_spec(name)})
+        yield ToolResult(
+            response={"status": "loaded", "skill": _wrapped_spec(name)},
+            record={"status": "loaded", "note": render_template("tool_record_skill_loaded")},
+        )
 
     def make_render_handler(config: RenderConfig):
         async def render_handler(
@@ -160,7 +167,11 @@ def build_global_tools(
                             f"检查/修正你的参数，并重新调用 {config.tool_name} "
                             "完成绘图。不要询问用户、不要说稍等。"
                         ),
-                    }
+                    },
+                    record={
+                        "status": "spec_required",
+                        "note": render_template("tool_record_spec_required"),
+                    },
                 )
                 return
             if ctx.card_emitted:
@@ -242,7 +253,10 @@ def build_global_tools(
             # 从三步（read -> 补课 -> render）缩成两步，消除中途放弃的窗口。
             ctx.loaded_skills.add(skill_name)
             response["spec"] = _wrapped_spec(skill_name)
-        yield ToolResult(response=response)
+        yield ToolResult(
+            response=response,
+            record={"status": "ok", "kind": kind, "note": render_template("tool_record_graph_read")},
+        )
 
     bindings = [
         ToolBinding(spec=tool_spec(LOAD_SKILL), handler=load_skill_handler),
@@ -255,17 +269,14 @@ def build_global_tools(
         ),
         ToolBinding(spec=tool_spec(READ_CURRENT_GRAPH), handler=read_handler),
     ]
-    if questionnaire_slots is not None or settings.chat_questionnaire_enabled:
+    if questionnaire or settings.chat_questionnaire_enabled:
         bindings.append(
-            ToolBinding(
-                spec=questionnaire_tool_spec(questionnaire_slots),
-                handler=questionnaire_handler(ctx, questionnaire_slots),
-            )
+            ToolBinding(spec=questionnaire_tool_spec(), handler=questionnaire_handler(ctx))
         )
     return bindings
 
 
-def questionnaire_handler(ctx: TurnToolContext, slots: Sequence[str] | None) -> ToolHandler:
+def questionnaire_handler(ctx: TurnToolContext) -> ToolHandler:
     """ask_questionnaire: validate, then send the card and end the turn."""
 
     async def handler(call: ToolCall) -> AsyncIterator[ToolResult]:
@@ -274,7 +285,7 @@ def questionnaire_handler(ctx: TurnToolContext, slots: Sequence[str] | None) -> 
                 response={"status": "rejected", "reason": render_template("tool_one_card")}
             )
             return
-        questions, errors = questionnaire_service.parse_questions(call.args, slots=slots)
+        questions, errors = questionnaire_service.parse_questions(call.args)
         if errors:
             yield ToolResult(response={"status": "invalid", "errors": errors})
             return

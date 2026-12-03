@@ -32,6 +32,7 @@ from ai.tools import (
     RENDER_DESMOS_3D_GRAPH,
     RENDER_DESMOS_GRAPH,
     START_COURSE_GENERATION,
+    WRITE_COURSE_SLOTS,
     ToolBinding,
     ToolCall,
     ToolResult,
@@ -39,6 +40,7 @@ from ai.tools import (
     questionnaire_tool_spec,
     start_course_generation_spec,
     tool_spec,
+    write_course_slots_spec,
 )
 from ai.types import (
     AIChunk,
@@ -47,6 +49,7 @@ from ai.types import (
     AIUseCase,
     ChatMessage,
     ModelRoute,
+    PastToolCall,
     TokenUsage,
 )
 
@@ -72,6 +75,7 @@ __all__ = [
     "RENDER_DESMOS_3D_GRAPH",
     "RENDER_DESMOS_GRAPH",
     "START_COURSE_GENERATION",
+    "WRITE_COURSE_SLOTS",
     "AIChunk",
     "AIClient",
     "AIConfigError",
@@ -86,6 +90,7 @@ __all__ = [
     "AIUseCase",
     "ChatMessage",
     "ModelRoute",
+    "PastToolCall",
     "ToolBinding",
     "ToolCall",
     "ToolResult",
@@ -101,4 +106,5 @@ __all__ = [
     "shutdown_ai_runtime",
     "start_course_generation_spec",
     "tool_spec",
+    "write_course_slots_spec",
 ]

@@ -21,10 +21,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.transaction import transaction
 from services import course_library, course_scheduling
-from services.course_builder import requirements, store
+from services.course_builder import slot_table, store
 from services.course_builder.errors import (
     DEADLINE_NOT_AFTER_TODAY,
     ENQUEUE_FAILED,
+    REQUIREMENTS_DOUBLED,
     REQUIREMENTS_INCOMPLETE,
     STEP_MISMATCH,
     CourseBuilderError,
@@ -102,13 +103,20 @@ async def hand_over(
     scheduled) -> 写入问答对 -> build record (running, linked to the
     conversation). Any failure rolls all of it back.
 
-    Refused (nothing written) with requirements_incomplete (problems = the
-    slots still missing) or deadline_not_after_today. A conversation that
-    already handed over gets its course back with started=False."""
+    The requirements are the slot table and nothing else. Refused (nothing
+    written) with requirements_doubled (a question in two slots),
+    requirements_incomplete (problems = the slots still empty) or
+    deadline_not_after_today. The qa pairs written are the six slots in slot
+    order, the extras, then every answered question never put into a slot.
+    A conversation that already handed over gets its course back with
+    started=False."""
     existing = await store.find_by_conversation(db, user_id=user_id, conversation_id=request.conversation_id)
     if existing is not None:
         return HandOverResult(course_id=existing, started=False)
-    missing = requirements.missing_slots(request.written, request.answered)
+    doubled = slot_table.doubled(request.table, request.questions)
+    if doubled:
+        raise CourseBuilderError(REQUIREMENTS_DOUBLED, problems=doubled)
+    missing = slot_table.missing_slots(request.table, request.questions)
     if missing:
         raise CourseBuilderError(REQUIREMENTS_INCOMPLETE, problems=missing)
     schedule = request.settings.schedule
@@ -128,7 +136,7 @@ async def hand_over(
                 db,
                 user_id=user_id,
                 course_id=course_id,
-                qa_pairs=requirements.qa_pairs(request.written, request.answered),
+                qa_pairs=slot_table.qa_pairs(request.table, request.questions),
             )
             await store.insert_running(
                 db,
@@ -155,7 +163,7 @@ async def get_build(db: AsyncSession, *, user_id: uuid.UUID, course_id: uuid.UUI
         raise CourseLibraryError(COURSE_NOT_FOUND)
     course = await _course(db, user_id=user_id, course_id=course_id)
 
-    step = current_step(facts_of(course, row.work))
+    step = current_step(facts_of(course))
     status, code = page_status(step, row.run, now=row.now)
     error = None
     if code is not None:
@@ -179,7 +187,7 @@ async def retry(
     run_id: uuid.UUID | None = None
     async with transaction(db):
         row, course = await _locked(db, user_id=user_id, course_id=course_id)
-        status, _ = page_status(current_step(facts_of(course, row.work)), row.run, now=row.now)
+        status, _ = page_status(current_step(facts_of(course)), row.run, now=row.now)
         if status == "failed":
             run_id = uuid.uuid4()
             await store.start_run(db, course_id=course_id, run_id=run_id, lease_s=LEASE_S)
@@ -200,7 +208,7 @@ async def confirm(
     again, which leaves placed tasks as they are."""
     async with transaction(db):
         row, course = await _locked(db, user_id=user_id, course_id=course_id)
-        if current_step(facts_of(course, row.work)) not in ("review", "done"):
+        if current_step(facts_of(course)) not in ("review", "done"):
             raise CourseBuilderError(STEP_MISMATCH)
         await course_library.confirm_course(db, user_id=user_id, course_id=course_id)
         await course_scheduling.place_into_schedule(

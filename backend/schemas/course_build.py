@@ -67,7 +67,7 @@ class BuildOut(_Wire):
     # The 课程生成模式 conversation the course was handed over from (null
     # for courses built before conversations, or once it is deleted).
     conversation_id: uuid.UUID | None
-    step: Literal["draw_map", "cross_check_map", "arrange_syllabus", "review", "done"]
+    step: Literal["draw_map", "arrange_syllabus", "review", "done"]
     status: Literal["running", "waiting_user", "failed", "done"]
     error: BuildErrorOut | None
     updated_at: datetime

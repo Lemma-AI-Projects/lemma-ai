@@ -20,6 +20,12 @@ text, with the questions and answers in its tool_json.
 A conversation started with course settings is in 课程生成模式
 (services/course_conversation_service.py): its turns get the course chat's
 prompt, model and tools until the course is confirmed or deleted.
+
+Every turn keeps a record of the tools it called (services/tool_records.py,
+written with the assistant message), and the model's history is rebuilt from
+those records: earlier turns' calls and returns are replayed in place, in
+ordinary and course conversations alike. A window without records is handed
+over exactly as before, text only.
 """
 
 import asyncio
@@ -44,6 +50,7 @@ from services import (
     course_conversation_service,
     project_service,
     questionnaire_service,
+    tool_records,
 )
 from services.course_conversation_service import CourseTurn
 from services.questionnaire_service import QUESTIONNAIRE_CLOSED, QUESTIONNAIRE_NOT_FOUND, QuestionnaireError
@@ -82,7 +89,10 @@ _LOOKUP_GRACE_INTERVAL_S = 0.25
 
 
 async def _course_of(
-    db: AsyncSession, user: CurrentUser, conversation: AiConversation
+    db: AsyncSession,
+    user: CurrentUser,
+    conversation: AiConversation,
+    user_tool: dict[str, Any] | None = None,
 ) -> CourseTurn | None:
     if conversation.course_settings_json is None:
         return None
@@ -91,7 +101,23 @@ async def _course_of(
         user_id=user.id,
         conversation_id=conversation.id,
         settings_json=conversation.course_settings_json,
+        requirements_json=conversation.course_requirements_json,
+        user_tool=user_tool,
     )
+
+
+def _pending_note(rows: list[Any]) -> str | None:
+    """The note for a turn typed past an open questionnaire, if there is one."""
+    pending = questionnaire_service.open_card([row.tool_json for row in rows])
+    if pending is None:
+        return None
+    replayed = any(
+        row.role == "assistant"
+        and row.tool_log_json
+        and (row.tool_json or {}).get("questionnaireId") == pending["questionnaireId"]
+        for row in rows
+    )
+    return questionnaire_service.pending_note(pending, replayed=replayed)
 
 
 async def prepare_turn(
@@ -158,14 +184,13 @@ async def prepare_turn(
     rows = await conversation_service.load_recent_history(
         db, conversation_id=conversation.id
     )
-    pending = questionnaire_service.open_card([row.tool_json for row in rows])
     return TurnContext(
         conversation_id=conversation.id,
         user_id=user.id,
         user_content=content,
         user_sent_at=datetime.now(UTC),
-        history=[ChatMessage(role=row.role, content=row.content_text) for row in rows],
-        extra_instructions=questionnaire_service.pending_note(pending) if pending else None,
+        history=tool_records.history(rows),
+        extra_instructions=_pending_note(rows),
         course=await _course_of(db, user, conversation),
         launch=launch,
     )
@@ -205,14 +230,17 @@ async def _prepare_answer_turn(
         raise QuestionnaireError(QUESTIONNAIRE_CLOSED, f"questionnaire is {status}")
     answers = questionnaire_service.check_answers(card["questions"], answer.answers)
     rows = await conversation_service.load_recent_history(db, conversation_id=conversation.id)
+    user_tool = questionnaire_service.answer_tool(card, answers)
     return TurnContext(
         conversation_id=conversation.id,
         user_id=user.id,
         user_content=questionnaire_service.render_answer_text(card["questions"], answers),
         user_sent_at=datetime.now(UTC),
-        history=[ChatMessage(role=row.role, content=row.content_text) for row in rows],
-        user_tool=questionnaire_service.answer_tool(card, answers),
-        course=await _course_of(db, user, conversation),
+        # The answer this turn submits counts: the replayed questionnaire
+        # call says it was answered.
+        history=tool_records.history(rows, user_tool=user_tool),
+        user_tool=user_tool,
+        course=await _course_of(db, user, conversation, user_tool),
         launch=launch,
     )
 
@@ -236,6 +264,11 @@ async def stream_turn(context: TurnContext) -> AsyncIterator[AIChunk]:
     fallback sentence: when the turn ends without text it is sent as a
     `delta` before `done`, and a stop or disconnect after the card writes the
     turn with it, so the card is never shown without being kept.
+
+    Every tool call is noted the moment it returns (tool_records.recording)
+    and written with the turn, an interrupted one included. A course
+    conversation's edits to its slot table are written with the turn too,
+    merged in the database onto the row's current table.
     """
     parts: list[str] = []
     reasoning_parts: list[str] = []
@@ -243,13 +276,20 @@ async def stream_turn(context: TurnContext) -> AsyncIterator[AIChunk]:
     raw_parts: dict[str, Any] | None = None
     tool_ref: dict[str, Any] | None = None
     fallback_text: str | None = None
+    calls: list[dict[str, Any]] = []  # the turn's tool record, filled as tools return
     persist_task: asyncio.Task[Any] | None = None
 
     def ensure_persist_scheduled() -> asyncio.Task[Any] | None:
         nonlocal persist_task
-        assistant_text = "".join(parts) or fallback_text or ""
+        said = "".join(parts)  # what the model itself said
+        assistant_text = said or fallback_text or ""
         assistant_reasoning_text = reasoning_text or "".join(reasoning_parts) or None
         if persist_task is None and assistant_text:
+            requirements_put, requirements_remove = course_conversation_service.slot_changes(context.course)
+            if is_new and context.course is not None and context.course.slots is not None:
+                # A new conversation has no row to merge onto: its table is
+                # this turn's edits.
+                requirements_put = context.course.slots.view or None
             persist_task = aio.spawn_protected(
                 conversation_service.persist_turn(
                     conversation_id=context.conversation_id,
@@ -264,6 +304,9 @@ async def stream_turn(context: TurnContext) -> AsyncIterator[AIChunk]:
                     raw_parts=raw_parts,
                     tool_ref=tool_ref,
                     user_tool_ref=context.user_tool,
+                    tool_log=tool_records.log_of(calls, silent=not said),
+                    requirements_put=requirements_put,
+                    requirements_remove=requirements_remove,
                 )
             )
         return persist_task
@@ -289,6 +332,7 @@ async def stream_turn(context: TurnContext) -> AsyncIterator[AIChunk]:
             user_id=context.user_id,
             conversation_id=None if is_new else context.conversation_id,
         )
+    tools = tool_records.recording(tools, calls)
     chunk_stream = ai_client.stream_chat(
         use_case,
         [*context.history, ChatMessage(role="user", content=context.user_content)],
@@ -313,7 +357,8 @@ async def stream_turn(context: TurnContext) -> AsyncIterator[AIChunk]:
                 raw_parts = chunk.raw_parts
                 reasoning_text = chunk.reasoning_text
                 if not parts and fallback_text:
-                    parts.append(fallback_text)
+                    # Sent to the page, kept as the message's text; not the
+                    # model's own words (the tool record says so).
                     yield AIChunk(kind="delta", text=fallback_text)
                 # Scheduled, NOT awaited: a DB roundtrip before `done` would
                 # hold the user's send button hostage (~1s on dev topology).

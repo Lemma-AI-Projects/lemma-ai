@@ -34,6 +34,18 @@ _PLATFORM_API_KEYS = {
     "openrouter": "OPENROUTER_API_KEY",
 }
 
+# The chat use cases hand the model earlier turns' tool calls replayed as
+# real tool calls and returns (ai/conversion.to_history). A platform that
+# refuses such a history fails the turn, so every route of these use cases
+# must be a (platform, model) proven to take it: the kinds of history in
+# scripts/probe_course_chat.py --acceptance, three requests each.
+# - aihubmix deepseek-v4.1-flash-1017: accepted 2026-12-03.
+# OpenRouter was not tested (out of credit that day). To add a route: run
+#   scripts/probe_course_chat.py --acceptance
+# against it, then list it here and in the routing table.
+_REPLAYS_TOOL_HISTORY = frozenset({AIUseCase.TEXT_CHAT, AIUseCase.COURSE_CHAT})
+_TESTED_WITH_TOOL_HISTORY = frozenset({("aihubmix", "deepseek-v4.1-flash-1017")})
+
 
 @lru_cache(maxsize=1)
 def get_routes() -> dict[AIUseCase, tuple[ModelRoute, ...]]:
@@ -88,6 +100,17 @@ def validate_routes() -> None:
             elif channel not in _TESTED_CHANNELS:
                 raise AIConfigError(
                     f"route {use_case} -> {route.platform}/{route.adapter} is not a known channel"
+                )
+
+            if (
+                use_case in _REPLAYS_TOOL_HISTORY
+                and (route.platform, route.model) not in _TESTED_WITH_TOOL_HISTORY
+            ):
+                raise AIConfigError(
+                    f"route {use_case} -> {route.platform}/{route.model} has not been tested "
+                    "with replayed tool-call history; this use case sends it. Run "
+                    "scripts/probe_course_chat.py --acceptance against it, then add it to "
+                    "_TESTED_WITH_TOOL_HISTORY in ai/config.py"
                 )
 
             env_name = _PLATFORM_API_KEYS.get(route.platform)

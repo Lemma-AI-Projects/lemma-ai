@@ -18,6 +18,8 @@ from pydantic_ai.messages import (
     ThinkingPartDelta,
     TextPart,
     TextPartDelta,
+    ToolCallPart,
+    ToolReturnPart,
     UserPromptPart,
 )
 from pydantic_ai.output import NativeOutput
@@ -27,7 +29,7 @@ from pydantic_ai.usage import RunUsage
 
 from ai.errors import UnsupportedCapabilityError
 from ai.tools.types import ToolBinding, ToolCall, ToolResult
-from ai.types import ChatMessage, TokenUsage
+from ai.types import ChatMessage, PastToolCall, TokenUsage
 
 
 def split_history_and_prompt(
@@ -46,17 +48,59 @@ def split_history_and_prompt(
 
 def to_history(messages: list[ChatMessage]) -> list[ModelMessage]:
     """Boundary messages -> framework history (system messages dropped, see
-    split_history_and_prompt)."""
+    split_history_and_prompt). An assistant message with tool_calls becomes
+    the turn as it happened (_replayed_turn)."""
     history: list[ModelMessage] = []
-    for message in messages:
+    for index, message in enumerate(messages):
         if message.role == "system":
             continue
         text = _text_content(message)
         if message.role == "user":
             history.append(ModelRequest(parts=[UserPromptPart(content=text)]))
+        elif message.tool_calls:
+            history.extend(_replayed_turn(index, text, message.tool_calls))
         else:
             history.append(ModelResponse(parts=[TextPart(content=text)]))
     return history
+
+
+def _replayed_turn(
+    index: int, text: str, calls: list[PastToolCall]
+) -> list[ModelMessage]:
+    """An earlier turn with tool calls, rebuilt from Lemma's record of it
+    (never from a serialized framework turn): per model response that called
+    tools, the text it said and its calls, then the returns; the text said
+    after the last call closes the turn. A turn that ended on a tool (a
+    questionnaire) ends on the returns, and the next user message follows.
+
+    Call ids are made here, from the positions, so the same history gives
+    the same ids every time. No thinking is replayed.
+    """
+    out: list[ModelMessage] = []
+    said = 0
+    for step in sorted({call.step for call in calls}):
+        group = [call for call in calls if call.step == step]
+        upto = min(max(said, *(call.at for call in group)), len(text))
+        parts: list[Any] = []
+        if text[said:upto].strip():
+            parts.append(TextPart(content=text[said:upto]))
+        said = upto
+        returns: list[Any] = []
+        for number, call in enumerate(group):
+            call_id = f"call_{index}_{step}_{number}"
+            parts.append(
+                ToolCallPart(tool_name=call.tool, args=call.args, tool_call_id=call_id)
+            )
+            returns.append(
+                ToolReturnPart(
+                    tool_name=call.tool, content=call.result, tool_call_id=call_id
+                )
+            )
+        out.append(ModelResponse(parts=parts))
+        out.append(ModelRequest(parts=returns))
+    if text[said:].strip():
+        out.append(ModelResponse(parts=[TextPart(content=text[said:])]))
+    return out
 
 
 def structured_output(
@@ -253,6 +297,11 @@ class ToolLoopState:
     end_turn: bool = False
     # A card that stands on its own was produced (ToolResult.fallback_text).
     standalone_card: bool = False
+    # Kept by the client as the run goes, handed to handlers on ToolCall:
+    # the model response now being answered (from 1), and the characters of
+    # text the turn has said so far.
+    step: int = 0
+    said: int = 0
 
 
 def to_pydantic_toolset(
@@ -281,7 +330,8 @@ def _binding_to_pydantic_tool(
 
     async def call_tool(**kwargs: Any) -> dict[str, Any]:
         result: ToolResult | None = None
-        async for event in handler(ToolCall(name=spec.name, args=kwargs)):
+        call = ToolCall(name=spec.name, args=kwargs, step=state.step, at=state.said)
+        async for event in handler(call):
             if isinstance(event, ToolResult):
                 result = event
         if result is None:
@@ -294,11 +344,16 @@ def _binding_to_pydantic_tool(
             state.end_turn = True
         return result.response
 
+    # sequential: when one model response calls several tools, they run one
+    # after another in the order written (the framework's default is all at
+    # once). Handlers share per-turn state (one card per turn, the skill
+    # gate), and a later call may depend on an earlier one's effect.
     return PydanticTool.from_schema(
         call_tool,
         name=spec.name,
         description=spec.description,
         json_schema=spec.parameters or {"type": "object", "properties": {}},
+        sequential=True,
     )
 
 

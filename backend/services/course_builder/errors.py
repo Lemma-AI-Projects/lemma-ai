@@ -5,13 +5,16 @@ from core.errors import BusinessError
 # Refusals of a user action or a hand-over.
 DEADLINE_NOT_AFTER_TODAY = "deadline_not_after_today"
 STEP_MISMATCH = "step_mismatch"
-# The six fixed slots don't all have somewhere to land; problems = the slots.
+# The slot table still has empty slots; problems = the slots.
 REQUIREMENTS_INCOMPLETE = "requirements_incomplete"
+# One question sits in more than one slot; problems = one sentence each.
+REQUIREMENTS_DOUBLED = "requirements_doubled"
 
 _STATUS = {
     DEADLINE_NOT_AFTER_TODAY: 422,
     STEP_MISMATCH: 409,
     REQUIREMENTS_INCOMPLETE: 422,
+    REQUIREMENTS_DOUBLED: 422,
 }
 
 # Why a run failed (shown in the build view's error, never raised as HTTP).

@@ -48,6 +48,14 @@ class AiConversation(Base):
     course_settings_json: Mapped[dict[str, Any] | None] = mapped_column(
         JSONB, nullable=True
     )
+    # 课程生成模式: the slot table (槽位表) — what the conversation has
+    # settled so far, one flat object so a turn's edits merge key by key
+    # (shape and rules: services/course_builder/slot_table.py). NULL until
+    # the first turn that fills something in. Each turn's end merges its
+    # edits onto whatever is here; nothing rewrites the whole object.
+    course_requirements_json: Mapped[dict[str, Any] | None] = mapped_column(
+        JSONB, nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(
         TIMESTAMP(timezone=True), nullable=False, server_default=func.now()
     )
@@ -101,6 +109,13 @@ class AiMessage(Base):
     # where, so history reload can re-render it in place. Discriminated by
     # `type` so future tools (quiz/flashcards) reuse the same column.
     tool_json: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
+    # Assistant messages: Lemma's own record of the tools this turn called
+    # ({"calls": [{"tool", "args", "result", "step", "at"}], "silent"?} —
+    # services/tool_records.py), written as each tool returns, so an
+    # interrupted turn has it too. Later turns' history is rebuilt from it
+    # (the calls replayed in place); raw_parts_json is never read for that.
+    # Internal: not returned by the messages endpoint.
+    tool_log_json: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         TIMESTAMP(timezone=True), nullable=False, server_default=func.now()
     )

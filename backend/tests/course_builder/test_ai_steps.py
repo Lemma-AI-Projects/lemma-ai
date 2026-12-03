@@ -1,8 +1,7 @@
-"""The four AI calls with a scripted model: what each call sends, which check
+"""The two AI calls with a scripted model: what each call sends, which check
 it runs (and that a failed check goes back for a redo), what it returns,
 and how a failure surfaces."""
 
-import json
 import logging
 import uuid
 
@@ -10,15 +9,9 @@ import pytest
 from pydantic_ai.exceptions import ModelHTTPError
 
 from ai import AIUseCase
-from services.course_builder import ai_steps, cross_check, settings, texts
+from services.course_builder import ai_steps, settings, texts
 from services.course_builder.errors import AIStepFailed
-from services.course_builder.types import (
-    DrawOutput,
-    MapEdge,
-    RedrawOutput,
-    RulingAnswer,
-    RulingOutput,
-)
+from services.course_builder.types import DrawOutput, MapEdge
 from services.product_params import COURSE_BUILDER
 from tests.course_builder import samples as s
 from tests.course_builder.fake_ai import Script
@@ -60,61 +53,6 @@ async def test_draw_map_redraws_until_the_structure_check_passes(
     retry = script.retry_texts(AIUseCase.COURSE_MAP_DRAW, 1)[0]
     assert "连线绕圈了：速度公式 → v–t 图像 → 速度公式" in retry
     assert "「质点」没有任何连线" in retry
-
-
-async def test_redraw_gets_only_the_names(script: Script) -> None:
-    two = RedrawOutput(edges=[MapEdge(before=a, after=b) for a, b in s.edges("two")])
-    script.answer(AIUseCase.COURSE_MAP_REDRAW, two)
-
-    out = await ai_steps.redraw_edges(CALL, need=NEED, points=s.names(), point_range=MEDIUM)
-
-    assert out == s.knowledge_map("two")
-    prompt = script.prompt(AIUseCase.COURSE_MAP_REDRAW)
-    assert texts.names_text(s.names()) in prompt
-    assert "→" not in prompt and VOLUME_LINE not in prompt  # no edges, no volume
-
-
-async def test_ruling_is_handed_back_to_the_drawing_conversation(script: Script) -> None:
-    gaps = cross_check.diff(s.edges("one"), s.edges("two"))
-    missing_one = RulingOutput(answers=[RulingAnswer(gap=1, choice="A"), RulingAnswer(gap=2, choice="A")])
-    complete = RulingOutput(answers=[*missing_one.answers, RulingAnswer(gap=3, choice="C")])
-    script.answer(AIUseCase.COURSE_MAP_RULING, missing_one, complete)
-
-    out = await ai_steps.rule_gaps(
-        CALL,
-        need=NEED,
-        volume_line=VOLUME_LINE,
-        point_range=MEDIUM,
-        map_one=s.knowledge_map("one"),
-        gaps=gaps,
-    )
-
-    assert out == s.knowledge_map("checked")
-    history = script.history(AIUseCase.COURSE_MAP_RULING)
-    assert history == [
-        ("user", ai_steps.draw_prompt(NEED, VOLUME_LINE)),
-        ("assistant", texts.map_answer_json(s.knowledge_map("one"))),
-    ]
-    prompt = script.prompt(AIUseCase.COURSE_MAP_RULING)
-    assert "一共有 3 条分歧" in prompt
-    assert "第 1 条：只有图一有：斜率 → s–t 图像" in prompt
-    assert "第 3 条分歧没有回答" in script.retry_texts(AIUseCase.COURSE_MAP_RULING, 1)[0]
-
-
-async def test_ruling_that_leaves_a_point_alone_is_redone(script: Script) -> None:
-    # Ruling 不连 on 只有图一有 质点 → 位移 (made up here) would orphan 质点.
-    one = s.knowledge_map("one")
-    gaps = [cross_check.Gap("只有图一有", "质点", "位移")]
-    script.answer(
-        AIUseCase.COURSE_MAP_RULING,
-        RulingOutput(answers=[RulingAnswer(gap=1, choice="C")]),
-        RulingOutput(answers=[RulingAnswer(gap=1, choice="A")]),
-    )
-    out = await ai_steps.rule_gaps(
-        CALL, need=NEED, volume_line=VOLUME_LINE, point_range=MEDIUM, map_one=one, gaps=gaps
-    )
-    assert out == one
-    assert "「质点」没有任何连线" in script.retry_texts(AIUseCase.COURSE_MAP_RULING, 1)[0]
 
 
 async def test_syllabus_is_checked_against_the_map_read_before(script: Script) -> None:

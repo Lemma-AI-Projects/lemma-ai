@@ -10,6 +10,11 @@ Card and answer shapes follow frontend/src/features/conversation/
 questionnaire/questionnaire.ts: a question is {id, title, options, multiple};
 an answer is the list of strings recorded for one question, where a string
 that is not one of the options is the user's own words.
+
+The questionnaire knows nothing about what it is used for: a question is a
+title, options and whether several may be picked, in every conversation
+alike. What an answer means to its caller (the course chat's slot table) is
+the caller's record, made after the answer.
 """
 
 import uuid
@@ -26,7 +31,6 @@ MAX_OPTION_CHARS = 60
 MAX_ANSWER_CHARS = 500
 # A multiple-choice question takes every option plus this many own answers.
 EXTRA_OWN_ANSWERS = 5
-MAX_SLOT_CHARS = 20
 # The frontend adds its own 「其他」 row to every question.
 RESERVED_OPTIONS = frozenset({"其他", "其它", "自己写", "自定义", "其他答案", "其他回答"})
 
@@ -41,9 +45,6 @@ class QuestionIn(BaseModel):
     title: Text = Field(min_length=1, max_length=MAX_TITLE_CHARS)
     options: list[Text] = Field(min_length=MIN_OPTIONS, max_length=MAX_OPTIONS)
     multiple: bool = False
-    # Only meaningful in the course chat; services/questionnaire_service.py
-    # checks it against the slots of the turn (or drops it outside that mode).
-    slot: Text | None = Field(default=None, max_length=MAX_SLOT_CHARS)
 
     @field_validator("options")
     @classmethod

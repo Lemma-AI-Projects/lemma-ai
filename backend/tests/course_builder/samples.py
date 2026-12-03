@@ -6,15 +6,12 @@ from functools import cache
 from pathlib import Path
 from typing import Any
 
-from services.course_builder import AnsweredQuestion, StatedPair, texts
+from services.course_builder import texts
 from services.course_builder.types import (
     ChapterOutput,
     DrawOutput,
     LessonOutput,
     MapEdge,
-    RedrawOutput,
-    RulingAnswer,
-    RulingOutput,
     SyllabusOutput,
     UnitOutput,
 )
@@ -32,22 +29,10 @@ def rows(who: str, step: str) -> list[dict[str, Any]]:
     return [r for r in samples()["questionnaires"][who]["rows"] if r["step"] == step]
 
 
-def written(who: str) -> list[StatedPair]:
-    """The pairs the doc's AI wrote from the user's words, as the course
-    chat hands them over (start_course_generation's written)."""
-    return [
-        StatedPair(question=r["question"], answer=r["answer"], slot=r["slot"] or None)
-        for r in rows(who, "① AI 写")
-    ]
-
-
 def questionnaire(who: str, step: str) -> list[dict[str, Any]]:
     """One of the doc's two rounds as questionnaire questions (the
     ask_questionnaire payload's shape)."""
-    return [
-        {"title": r["question"], "options": r["options"], **({"slot": r["slot"]} if r["slot"] else {})}
-        for r in rows(who, step)
-    ]
+    return [{"title": r["question"], "options": r["options"]} for r in rows(who, step)]
 
 
 def answers(who: str, step: str) -> list[str]:
@@ -55,27 +40,34 @@ def answers(who: str, step: str) -> list[str]:
     return [r["answer"] for r in rows(who, step)]
 
 
-def answered(who: str) -> list[AnsweredQuestion]:
-    """Both of the doc's rounds, answered as the doc's user did."""
-    return [
-        AnsweredQuestion(title=r["question"], answers=[r["answer"]], slot=r["slot"] or None)
-        for r in [*rows(who, "② 第一轮"), *rows(who, "④ 第二轮")]
-    ]
+def stated(who: str) -> dict[str, Any]:
+    """What the doc's AI wrote from the user's own words, as one
+    write_course_slots call: the slots it covers, the rest as extras."""
+    found = rows(who, "① AI 写")
+    return {
+        "slots": [{"slot": r["slot"], "answer": r["answer"]} for r in found if r["slot"]],
+        "extras": [{"question": r["question"], "answer": r["answer"]} for r in found if not r["slot"]],
+    }
+
+
+def asked_slots(who: str) -> list[str]:
+    """The slots the doc's first round asks, in the order of its questions."""
+    return [r["slot"] for r in rows(who, "② 第一轮")]
+
+
+def from_questions(who: str, questionnaire_number: int = 1) -> dict[str, Any]:
+    """The write_course_slots call that fills the first round's slots from
+    the answers to that questionnaire (题号 <n>.1, <n>.2, ...)."""
+    return {
+        "slots": [
+            {"slot": slot, "from_question": f"{questionnaire_number}.{position}"}
+            for position, slot in enumerate(asked_slots(who), start=1)
+        ]
+    }
 
 
 def draw_output(which: str) -> DrawOutput:
     return DrawOutput(points=names(), edges=[MapEdge(before=a, after=b) for a, b in edges(which)])
-
-
-def redraw_output(which: str) -> RedrawOutput:
-    return RedrawOutput(edges=[MapEdge(before=a, after=b) for a, b in edges(which)])
-
-
-def ruling(*choices: str) -> RulingOutput:
-    """Answers for gaps 1, 2, ... in order. The doc's ruling is A, A, C."""
-    return RulingOutput(
-        answers=[RulingAnswer(gap=i, choice=c) for i, c in enumerate(choices, start=1)]  # type: ignore[arg-type]
-    )
 
 
 def need_text(original: str, pairs: list[QAPair]) -> str:

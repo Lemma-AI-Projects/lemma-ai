@@ -25,8 +25,8 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 import ai.client as client_module
 import ai.usage as usage_module
 from ai import AIClient, AIOutputRejectedError, AIUseCase, ChatMessage
-from ai.config import get_routes, routes_for
-from ai.errors import OUTPUT_UNREADABLE
+from ai.config import get_routes, routes_for, validate_routes
+from ai.errors import OUTPUT_UNREADABLE, AIConfigError
 from core.config import settings
 
 USE_CASE = AIUseCase.COURSE_MAP_DRAW
@@ -189,26 +189,19 @@ async def test_without_check_the_plain_output_type_is_used(monkeypatch, ledger):
     assert await AIClient().generate(USE_CASE, "draw", Answer) == Answer(n=1)
 
 
-def test_default_routes_cover_every_course_use_case_and_keep_text_chat(monkeypatch):
+def test_default_routes_one_tested_line_per_use_case(monkeypatch):
     monkeypatch.setattr(settings, "ai_routes_json", "")
     get_routes.cache_clear()
     try:
-        chat = routes_for(AIUseCase.TEXT_CHAT)
-        assert [(r.platform, r.model, r.timeout_s) for r in chat] == [
-            ("aihubmix", "gemini-3.1-flash-lite", 30),
-            ("openrouter", "google/gemini-2.5-flash", 30),
-        ]
-        assert [(r.platform, r.model, r.timeout_s) for r in routes_for(AIUseCase.COURSE_CHAT)] == [
-            ("aihubmix", "deepseek-v4.1-flash-1017", 60),
-            ("openrouter", "deepseek/deepseek-v4.1-flash-1017", 60),
-        ]
-        # The four 建课 calls: AiHubMix only, with room for long structured answers.
-        build = {
-            AIUseCase.COURSE_MAP_DRAW: 180,
-            AIUseCase.COURSE_MAP_REDRAW: 120,
-            AIUseCase.COURSE_MAP_RULING: 120,
-            AIUseCase.COURSE_SYLLABUS: 180,
-        }
+        # The ordinary chat and the course chat: one model, so a conversation
+        # never changes models; one platform, the one tested with replayed
+        # tool history.
+        for use_case in (AIUseCase.TEXT_CHAT, AIUseCase.COURSE_CHAT):
+            assert [(r.platform, r.model, r.timeout_s) for r in routes_for(use_case)] == [
+                ("aihubmix", "deepseek-v4.1-flash-1017", 60),
+            ]
+        # The two 建课 calls: AiHubMix only, with room for long structured answers.
+        build = {AIUseCase.COURSE_MAP_DRAW: 180, AIUseCase.COURSE_SYLLABUS: 180}
         assert {use_case for use_case in AIUseCase if use_case.value.startswith("course_")} == {
             AIUseCase.COURSE_CHAT,
             *build,
@@ -217,6 +210,38 @@ def test_default_routes_cover_every_course_use_case_and_keep_text_chat(monkeypat
             assert [(r.platform, r.model, r.timeout_s) for r in routes_for(use_case)] == [
                 ("aihubmix", "deepseek-v4.1-flash-1017", timeout)
             ]
+        validate_routes()
+    finally:
+        get_routes.cache_clear()
+
+
+@pytest.mark.parametrize(
+    "route",
+    [
+        # OpenRouter put back by hand: never tested with replayed tool history.
+        {"platform": "openrouter", "adapter": "openrouter", "model": "deepseek/deepseek-v4.1-flash-1017"},
+        # Another model on the tested platform is another line.
+        {"platform": "aihubmix", "adapter": "openai_compatible", "model": "gemini-3.1-flash-lite"},
+    ],
+)
+@pytest.mark.parametrize("use_case", ["text_chat", "course_chat"])
+def test_a_chat_route_not_tested_with_tool_history_stops_the_startup(monkeypatch, use_case, route):
+    tested = {"platform": "aihubmix", "adapter": "openai_compatible", "model": "deepseek-v4.1-flash-1017", "priority": 0}
+    monkeypatch.setattr(settings, "ai_routes_json", json.dumps({use_case: [tested, {**route, "priority": 1}]}))
+    get_routes.cache_clear()
+    try:
+        with pytest.raises(AIConfigError, match="replayed tool-call history"):
+            validate_routes()
+    finally:
+        get_routes.cache_clear()
+
+
+def test_a_builder_route_is_not_held_to_the_tool_history_list(monkeypatch):
+    other = {"platform": "aihubmix", "adapter": "openai_compatible", "model": "some-other-model", "priority": 0}
+    monkeypatch.setattr(settings, "ai_routes_json", json.dumps({"course_syllabus": [other]}))
+    get_routes.cache_clear()
+    try:
+        validate_routes()
     finally:
         get_routes.cache_clear()
 

@@ -14,7 +14,6 @@ in the service handler (FC schema 是提示、skill 是教材、Pydantic 是法�
 
 from collections.abc import Sequence
 from functools import lru_cache
-from typing import Any
 
 from ai.skills import catalog
 from ai.tools.types import ToolSpec
@@ -26,6 +25,7 @@ RENDER_DESMOS_3D_GRAPH = "render_desmos_3d_graph"
 READ_CURRENT_GRAPH = "read_current_graph"
 ASK_QUESTIONNAIRE = "ask_questionnaire"
 START_COURSE_GENERATION = "start_course_generation"
+WRITE_COURSE_SLOTS = "write_course_slots"
 READ_COURSE_OUTLINE = "read_course_outline"
 
 # Limits in the descriptions are hints; schemas/questionnaire.py enforces them.
@@ -39,28 +39,10 @@ _QUESTIONNAIRE_DESCRIPTION = (
 )
 
 
-def _questionnaire_question_schema(slots: Sequence[str] | None) -> dict[str, Any]:
-    properties: dict[str, Any] = {
-        "title": {"type": "string", "description": "题干：直接问用户的一句话，120 字以内"},
-        "options": {
-            "type": "array",
-            "items": {"type": "string"},
-            "description": "2 到 6 个预设选项，每个 60 字以内；不要写「其他」「自己写」",
-        },
-        "multiple": {"type": "boolean", "description": "可以选多个时为 true，默认单选"},
-    }
-    if slots:
-        properties["slot"] = {
-            "type": "string",
-            "enum": list(slots),
-            "description": "这道题问的是要问清的哪一项；追问的题不属于任何一项，不填",
-        }
-    return {"type": "object", "properties": properties, "required": ["title", "options"]}
-
-
-def questionnaire_tool_spec(slots: Sequence[str] | None = None) -> ToolSpec:
-    """ask_questionnaire. With `slots` (课程生成模式) every question may say
-    which of them it asks about."""
+def questionnaire_tool_spec() -> ToolSpec:
+    """ask_questionnaire: the same declaration in every conversation. A
+    question is a title, options and whether several may be picked; what an
+    answer is used for is the caller's business."""
     return ToolSpec(
         name=ASK_QUESTIONNAIRE,
         description=_QUESTIONNAIRE_DESCRIPTION,
@@ -70,7 +52,19 @@ def questionnaire_tool_spec(slots: Sequence[str] | None = None) -> ToolSpec:
                 "questions": {
                     "type": "array",
                     "description": "问卷的题，1 到 6 道",
-                    "items": _questionnaire_question_schema(slots),
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "title": {"type": "string", "description": "题干：直接问用户的一句话，120 字以内"},
+                            "options": {
+                                "type": "array",
+                                "items": {"type": "string"},
+                                "description": "2 到 6 个预设选项，每个 60 字以内；不要写「其他」「自己写」",
+                            },
+                            "multiple": {"type": "boolean", "description": "可以选多个时为 true，默认单选"},
+                        },
+                        "required": ["title", "options"],
+                    },
                 }
             },
             "required": ["questions"],
@@ -78,46 +72,79 @@ def questionnaire_tool_spec(slots: Sequence[str] | None = None) -> ToolSpec:
     )
 
 
-def start_course_generation_spec(slots: Sequence[str]) -> ToolSpec:
-    """start_course_generation: hand the course over once every slot has
-    somewhere to land."""
+def write_course_slots_spec(slots: Sequence[str]) -> ToolSpec:
+    """write_course_slots: fill the course conversation's slot table."""
+    names = "、".join(slots)
     return ToolSpec(
-        name=START_COURSE_GENERATION,
+        name=WRITE_COURSE_SLOTS,
         description=(
-            f"需求问清以后，把课程交给系统生成。{'、'.join(slots)}每一项都要有着落："
-            "要么用户自己说清了，写进 written；要么用户在问卷里答了问这一项的题，"
-            "系统会自己取，不要抄进 written。还差哪几项会被拒绝，返回里写明差什么。"
+            f"把问清的需求填进槽位表。六项是：{names}。一次可以填多项，返回最新的整张表和还空着的项。"
+            "用户自己说清的填 answer；用户在问卷里答了的填 from_question（题号，槽位表里列着），"
+            "题干和回答由系统照用户提交的原文取。用户自己打字说的、六项装不下但对课程有用的事填进 extras；"
+            "问卷里的回答不要抄进 extras。"
+            "同一项再填就换成新的；clear 清空某一项。一次调用里先清后填。"
+            "有一条不合格，整次都不写，返回里写明原因。只写表，不发卡片，用户看不到这次调用。"
         ),
         parameters={
             "type": "object",
             "properties": {
-                "written": {
+                "slots": {
                     "type": "array",
-                    "description": "用户自己说清的内容，每件事一个问答对",
+                    "description": "要填的项，每项一条；answer 和 from_question 只填一个",
                     "items": {
                         "type": "object",
                         "properties": {
-                            "question": {
-                                "type": "string",
-                                "description": "简短的名目，比如「学习主题」",
-                            },
+                            "slot": {"type": "string", "enum": list(slots), "description": "填的是哪一项"},
                             "answer": {
                                 "type": "string",
-                                "description": "用户的意思，尽量用他自己的说法，不添加他没说的内容",
+                                "description": (
+                                    "用户自己打字说的：写他的意思，尽量用他自己的说法，不添加他没说的内容；"
+                                    "问卷里的回答不要抄进来，用 from_question"
+                                ),
                             },
-                            "slot": {
+                            "from_question": {
                                 "type": "string",
-                                "enum": list(slots),
-                                "description": "它对应的那一项；六项装不下的事不填",
+                                "description": "用户在问卷里答的：那道题的题号，比如 \"1.2\"",
                             },
+                        },
+                        "required": ["slot"],
+                    },
+                },
+                "extras": {
+                    "type": "array",
+                    "description": "用户自己打字说的、六项装不下但对课程有用的事，每件事一条；同一个名目再写就换成新的",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "question": {"type": "string", "description": "简短的名目，比如「学习期限」"},
+                            "answer": {"type": "string", "description": "一句内容，用户的意思"},
                         },
                         "required": ["question", "answer"],
                     },
-                }
+                },
+                "clear": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "要清空的项：六项之一，或者某条补充的名目",
+                },
             },
-            "required": ["written"],
         },
     )
+
+
+def start_course_generation_spec() -> ToolSpec:
+    """start_course_generation: no arguments — the hand-over reads the slot
+    table and nothing else."""
+    return ToolSpec(
+        name=START_COURSE_GENERATION,
+        description=(
+            "槽位表六项都填上以后，把课程交给系统生成。不带参数，只看槽位表。"
+            "还有空着的项会被拒绝，返回里列出空着的是哪几项。"
+            "成功后课程开始生成，对话里出现课程卡片。"
+        ),
+        parameters={"type": "object", "properties": {}},
+    )
+
 
 _REGISTRY: dict[str, ToolSpec] = {
     RENDER_DESMOS_GRAPH: ToolSpec(

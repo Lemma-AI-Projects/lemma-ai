@@ -14,9 +14,8 @@ class CourseBuild(Base):
     show. Only services/course_builder reads or writes this table.
 
     Which step the build is at is never stored — it is derived from the course
-    library and work_json. What is stored: whether an AI run is going on
-    (run_status / run_id / lease_until), why the last one failed, and the
-    intermediate data the library doesn't keep (questionnaire, map draft).
+    library. What is stored: whether an AI run is going on (run_status /
+    run_id / lease_until) and why the last one failed.
 
     run_id fences runs: a task writes only while its run_id is still the
     row's, so a stale or re-delivered task can never overwrite a newer run.
@@ -62,8 +61,10 @@ class CourseBuild(Base):
     error_code: Mapped[str | None] = mapped_column(String, nullable=True)
     # The last check's findings, verbatim, when the failure was a refusal.
     error_problems_json: Mapped[list[str] | None] = mapped_column(JSONB, nullable=True)
-    # {"questionnaire": {...}, "map_draft": {...}}; each key is cleared once its
-    # content has been handed to the course library.
+    # Retired: the builder keeps no intermediate data any more (the old
+    # questionnaire and the map draft of the cross check lived here). No
+    # longer read or written; dropped in a later revision (rules 第七章: stop
+    # using, then drop). Old rows may still hold a draft.
     work_json: Mapped[dict[str, Any]] = mapped_column(
         JSONB, nullable=False, server_default=text("'{}'::jsonb")
     )

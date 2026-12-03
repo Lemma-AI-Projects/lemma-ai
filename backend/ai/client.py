@@ -352,6 +352,7 @@ class AIClient:
                                 unsent.append(node.request)
                             break
                         if Agent.is_model_request_node(node):
+                            loop.step += 1
                             async with node.stream(run.ctx) as node_stream:
                                 async for event in node_stream:
                                     text_delta, reasoning_delta = (
@@ -365,6 +366,7 @@ class AIClient:
                                         )
                                     if text_delta:
                                         emitted_chars += len(text_delta)
+                                        loop.said = emitted_chars
                                         yield AIChunk(kind="delta", text=text_delta)
                         elif Agent.is_call_tools_node(node):
                             # Tools execute while this stream is consumed.

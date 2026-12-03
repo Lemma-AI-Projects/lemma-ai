@@ -1,5 +1,5 @@
-"""What goes into and comes out of the course builder, what it keeps while a
-course is being built, and the structures the AI hands back.
+"""What goes into and comes out of the course builder, and the structures
+the AI hands back.
 
 Knowledge points are referred to by NAME everywhere in here (that is what
 the AI reads and writes, and what the checks work on); the course library
@@ -9,11 +9,10 @@ turns names into ids when it stores them.
 import uuid
 from dataclasses import dataclass
 from datetime import date, datetime
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field, StringConstraints, field_validator
 
-from services.course_library import KnowledgeMapInput
 from services.course_scheduling import LessonDate
 
 Volume = Literal["light", "medium", "deep"]  # 轻度 / 中度 / 深度
@@ -56,7 +55,6 @@ class CourseSettings(BaseModel):
 
 # ---------- what the AI hands back (text stripped) ----------
 
-Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 # Map and syllabus names may come back empty: the course library's check
 # reports that as a problem sentence, which tells the model more than a
 # schema error does.
@@ -67,33 +65,27 @@ Slot = Literal["主题", "范围", "目的", "深度", "起点", "讲解风格"]
 # ---------- what the course chat hands over ----------
 
 
-class StatedPair(BaseModel):
-    """A pair the course chat wrote from the user's own words
-    (start_course_generation's `written`); no slot for things the six fixed
-    slots don't cover."""
+@dataclass(frozen=True)
+class Question:
+    """A question of a questionnaire the user submitted in the course
+    conversation, with what was recorded."""
 
-    question: Text
-    answer: Text
-    slot: Slot | None = None
-
-
-class AnsweredQuestion(BaseModel):
-    """A questionnaire question the user submitted, with what was recorded
-    (empty when left unanswered)."""
-
+    ref: str  # 题号: "<n-th submitted questionnaire>.<n-th question>", from 1
+    key: str  # "<questionnaire id>:<question id>"
     title: str
-    answers: list[str]
-    slot: Slot | None = None
+    answers: tuple[str, ...]  # empty when left unanswered
 
 
 class HandOver(BaseModel):
-    """交接: what the course chat hands over once the requirements are clear."""
+    """交接: what the course chat hands over once the requirements are clear:
+    the slot table as it stands (slot_table.py) and the questions the user
+    answered, which the table's question references are read from."""
 
     conversation_id: uuid.UUID
     original_request: str  # 原话: the conversation's first message, verbatim
     settings: CourseSettings
-    written: list[StatedPair]
-    answered: list[AnsweredQuestion]
+    table: dict[str, Any]
+    questions: list[Question]
 
 
 @dataclass(frozen=True)
@@ -105,22 +97,10 @@ class HandOverResult:
     started: bool
 
 
-# ---------- what the builder keeps while building (course_builds.work_json) ----------
-
-
-class Work(BaseModel):
-    """Intermediate data the course library does not keep. Each key is
-    cleared in the transaction that hands its content to the library.
-    Keys from retired steps (the old questionnaire) are ignored on read."""
-
-    map_draft: KnowledgeMapInput | None = None  # 图一, passed the structure check
-
-
 # ---------- derived state ----------
 
 BuildStep = Literal[
     "draw_map",
-    "cross_check_map",
     "arrange_syllabus",
     "review",
     "done",
@@ -136,7 +116,6 @@ class Facts:
     has_map: bool
     has_syllabus: bool
     confirmed: bool
-    has_map_draft: bool
 
 
 @dataclass(frozen=True)
@@ -186,30 +165,10 @@ class MapEdge(BaseModel):
 
 
 class DrawOutput(BaseModel):
-    """画图一: point names and edges by name."""
+    """画知识地图: point names and edges by name."""
 
     points: list[Name]
     edges: list[MapEdge]
-
-
-class RedrawOutput(BaseModel):
-    """重画连线: edges only, over the given point names."""
-
-    edges: list[MapEdge]
-
-
-RulingChoice = Literal["A", "B", "C"]  # 甲 → 乙 / 乙 → 甲 / 不连
-
-
-class RulingAnswer(BaseModel):
-    gap: int  # 第几条分歧, from 1
-    choice: RulingChoice
-
-
-class RulingOutput(BaseModel):
-    """定夺: one answer per gap."""
-
-    answers: list[RulingAnswer]
 
 
 class LessonOutput(BaseModel):

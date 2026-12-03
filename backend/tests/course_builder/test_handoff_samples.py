@@ -5,7 +5,9 @@ scripts/export_handoff_samples.py). Where the builder deliberately differs —
 the order of map problems (course library first, then the builder's own) and
 the wording of library findings — the test says so. The doc's questionnaire
 now happens in the course chat; its samples are checked in
-test_requirements.py (the six slots and the qa pairs handed over).
+test_slot_table.py (the six slots and the qa pairs handed over). The doc's
+cross check of the map (a second drawing of the edges, a ruling on the
+differences) is not done: the map that passes the structure check is the map.
 """
 
 from datetime import date
@@ -14,14 +16,12 @@ import pytest
 
 from services.course_builder import (
     CourseSettings,
-    cross_check,
     map_checks,
     settings,
     settings_text,
     syllabus_checks,
-    texts,
 )
-from services.course_builder.types import RulingAnswer, ScheduleChoice
+from services.course_builder.types import ScheduleChoice
 from services.course_scheduling import PlanInput
 from services.product_params import COURSE_BUILDER
 from tests.course_builder import samples as s
@@ -81,59 +81,6 @@ def test_maps_that_pass(which: str) -> None:
 def test_point_count_outside_the_volume() -> None:
     light = RANGES["light"]
     assert map_checks.map_problems(s.knowledge_map("one"), light) == ["知识点有 16 个，不在 5 到 10 个之间"]
-
-
-# ---------- cross check ----------
-
-
-def _choice(gap: dict[str, object]) -> str:
-    ruling = gap["ruling"]
-    if ruling is None:
-        return "C"
-    return "A" if ruling == [gap["a"], gap["b"]] else "B"
-
-
-def test_diff_and_settle_follow_the_doc() -> None:
-    doc = s.samples()
-    gaps = cross_check.diff(s.edges("one"), s.edges("two"))
-    assert [(g.kind, g.a, g.b) for g in gaps] == [(g["kind"], g["a"], g["b"]) for g in doc["gaps"]]
-    assert [(g.kind, g.a, g.b) for g in gaps] == [
-        ("只有图一有", "斜率", "s–t 图像"),
-        ("只有图二有", "斜率", "v–t 图像"),
-        ("只有图二有", "质点", "参考系"),
-    ]
-
-    answers = [RulingAnswer(gap=i, choice=_choice(g)) for i, g in enumerate(doc["gaps"], start=1)]
-    assert cross_check.ruling_problems(len(gaps), answers) == []
-    settled = cross_check.settle(s.edges("one"), gaps, cross_check.rulings_from(gaps, answers))
-    assert settled == s.edges("checked")
-    assert len(settled) == 16
-    assert settled[-2:] == [("自由落体模型", "重力加速度"), ("斜率", "v–t 图像")]
-    settled_map = cross_check.with_edges(s.knowledge_map("one"), settled)
-    assert map_checks.map_problems(settled_map, MEDIUM) == []
-
-
-def test_ruling_must_answer_each_gap_exactly_once() -> None:
-    answers = [
-        RulingAnswer(gap=1, choice="A"),
-        RulingAnswer(gap=1, choice="B"),
-        RulingAnswer(gap=4, choice="C"),
-    ]
-    assert cross_check.ruling_problems(3, answers) == [
-        "没有第 4 条分歧（一共 3 条）",
-        "第 1 条分歧回答了 2 次",
-        "第 2 条分歧没有回答",
-        "第 3 条分歧没有回答",
-    ]
-
-
-def test_direction_gap_and_its_choices() -> None:
-    gaps = cross_check.diff([("a", "b")], [("b", "a")])
-    assert [(g.kind, g.a, g.b) for g in gaps] == [("方向相反", "a", "b")]
-    assert texts.gaps_text(gaps) == "第 1 条：方向相反：a、b\n  A. a → b\n  B. b → a\n  C. 不连"
-    keep_b = cross_check.settle([("a", "b")], gaps, {0: ("b", "a")})
-    assert keep_b == [("b", "a")]
-    assert cross_check.settle([("a", "b")], gaps, {0: None}) == []
 
 
 # ---------- syllabus ----------

@@ -12,8 +12,6 @@ from schemas.questionnaire import QuestionnaireAnswerIn
 from services import questionnaire_service as qs
 from services.questionnaire_service import QuestionnaireError
 
-SLOTS = ("主题", "范围", "目的", "深度", "起点", "讲解风格")
-
 
 def q(title: str = "掌握到什么程度？", options: list[str] | None = None, **extra: object) -> dict:
     return {"title": title, "options": options or ["刚入门", "会一些", "很熟"], **extra}
@@ -24,7 +22,7 @@ def q(title: str = "掌握到什么程度？", options: list[str] | None = None,
 
 def test_a_valid_payload_becomes_a_card_with_ids() -> None:
     questions, errors = qs.parse_questions(
-        {"questions": [q(), q("想练哪几类？", ["边界", "旋转数组"], multiple=True)]}, slots=None
+        {"questions": [q(), q("想练哪几类？", ["边界", "旋转数组"], multiple=True)]}
     )
     assert errors == []
     card = qs.make_card(questions)
@@ -54,32 +52,23 @@ def test_a_valid_payload_becomes_a_card_with_ids() -> None:
     ],
 )
 def test_bad_payloads_come_back_as_errors(payload: dict) -> None:
-    questions, errors = qs.parse_questions(payload, slots=None)
+    questions, errors = qs.parse_questions(payload)
     assert questions == [] and errors
     assert all(set(error) == {"loc", "msg"} for error in errors)
 
 
 def test_text_is_stripped() -> None:
-    questions, _ = qs.parse_questions({"questions": [q("  题干  ", [" a ", "b"])]}, slots=None)
+    questions, _ = qs.parse_questions({"questions": [q("  题干  ", [" a ", "b"])]})
     assert questions[0].title == "题干" and questions[0].options == ["a", "b"]
 
 
-def test_slots_are_dropped_outside_the_course_chat() -> None:
-    questions, errors = qs.parse_questions({"questions": [q(slot="深度")]}, slots=None)
-    assert errors == [] and questions[0].slot is None
-    assert "slot" not in qs.make_card(questions)["questions"][0]
-
-
-def test_course_chat_slots_must_be_known_and_not_repeat() -> None:
-    questions, errors = qs.parse_questions({"questions": [q(slot="深度"), q("追问", ["a", "b"])]}, slots=SLOTS)
-    assert errors == []
-    card = qs.make_card(questions)
-    assert card["questions"][0]["slot"] == "深度" and "slot" not in card["questions"][1]
-
-    _, errors = qs.parse_questions({"questions": [q(slot="难度")]}, slots=SLOTS)
-    assert [e["loc"] for e in errors] == ["questions.0.slot"]
-    _, errors = qs.parse_questions({"questions": [q(slot="起点"), q("又问起点", slot="起点")]}, slots=SLOTS)
-    assert [e["loc"] for e in errors] == ["questions.1.slot"]
+def test_a_question_is_a_title_options_and_multiple_and_nothing_else() -> None:
+    """The questionnaire is generic: a field naming what the question is for
+    (the course chat's old `slot`) is an unknown field like any other."""
+    questions, errors = qs.parse_questions({"questions": [q(slot="深度")]})
+    assert questions == [] and [e["loc"] for e in errors] == ["questions.0.slot"]
+    card = qs.make_card(qs.parse_questions({"questions": [q()]})[0])
+    assert set(card["questions"][0]) == {"id", "title", "options", "multiple"}
 
 
 # ---------- answer ----------
@@ -155,10 +144,12 @@ def test_status_is_derived_from_the_chain() -> None:
     assert qs.open_card([None, graph]) is None
 
 
-def test_pending_note_lists_the_questions() -> None:
-    note = qs.pending_note(card("a"))
-    assert "1. 掌握到什么程度？（选项：刚入门 / 会一些）" in note
-    assert "$" not in note
+def test_pending_note_points_at_the_replayed_call_or_lists_the_questions() -> None:
+    replayed = qs.pending_note(card("a"), replayed=True)
+    assert "还没有交" in replayed and "掌握到什么程度" not in replayed and "$" not in replayed
+    # A questionnaire sent before tool records were kept: nothing to point at.
+    listed = qs.pending_note(card("a"), replayed=False)
+    assert "1. 掌握到什么程度？（选项：刚入门 / 会一些）" in listed and "$" not in listed
 
 
 # ---------- the chat request ----------

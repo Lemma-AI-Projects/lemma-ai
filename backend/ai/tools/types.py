@@ -25,10 +25,17 @@ class ToolSpec(BaseModel):
 
 
 class ToolCall(BaseModel):
-    """A model-issued call: tool name + parsed args (translated from the frame)."""
+    """A model-issued call: tool name + parsed args (translated from the frame).
+
+    `step`: which of this turn's model responses issued it (from 1).
+    `at`: how many characters of text the turn had said when it ran.
+    Both are for the caller's record of the call (ai.types.PastToolCall).
+    """
 
     name: str
     args: dict[str, Any] = Field(default_factory=dict)
+    step: int = 1
+    at: int = 0
 
 
 class ToolResult(BaseModel):
@@ -48,12 +55,18 @@ class ToolResult(BaseModel):
     its own (the model said nothing, or the stream broke off), the caller uses
     this sentence as the assistant's text, so the turn still counts and the
     card is kept. Without it, a card with no text is an empty response.
+    `record`: what later turns' model is shown as this call's return, when
+    that differs from `response` — large content left out (a skill's full
+    text, a whole table), a note saying so in its place. None = `response`.
+    Three audiences: `response` this turn's model, `card` the user, `record`
+    the model of the turns after.
     """
 
     response: dict[str, Any] = Field(default_factory=dict)
     card: dict[str, Any] | None = None
     end_turn: bool = False
     fallback_text: str | None = None
+    record: dict[str, Any] | None = None
 
 
 # A handler runs a tool call and yields exactly one ToolResult. Provided by

@@ -2,9 +2,8 @@
 
 Which step a build is at is never stored: it is the first step of the table
 that is not done, and "done" looks only at facts (what the course library
-holds, what the builder's intermediate data holds). The only stored state is
-the run: idle / running / failed, with a lease. Adding a step = one row here
-(plus its AI function or user action).
+holds). The only stored state is the run: idle / running / failed, with a
+lease. Adding a step = one row here (plus its AI function or user action).
 
 The requirements are settled before a build exists: the course chat hands
 over the qa pairs together with the course (flow.hand_over), so the table
@@ -17,7 +16,7 @@ from datetime import datetime
 from typing import Literal
 
 from services.course_builder.errors import NOT_STARTED, STALLED
-from services.course_builder.types import BuildStatus, BuildStep, Facts, RunState, Work
+from services.course_builder.types import BuildStatus, BuildStep, Facts, RunState
 from services.course_library import CourseInfo
 
 StepKind = Literal["ai", "user"]
@@ -31,21 +30,19 @@ class Step:
 
 
 STEPS: tuple[Step, ...] = (
-    Step("draw_map", "ai", lambda f: f.has_map or f.has_map_draft),
-    Step("cross_check_map", "ai", lambda f: f.has_map),
+    Step("draw_map", "ai", lambda f: f.has_map),
     Step("arrange_syllabus", "ai", lambda f: f.has_syllabus),
     Step("review", "user", lambda f: f.confirmed),
 )
 _KINDS: dict[str, StepKind] = {step.name: step.kind for step in STEPS}
 
 
-def facts_of(course: CourseInfo, work: Work) -> Facts:
-    """The facts from 查课程 and the builder's intermediate data."""
+def facts_of(course: CourseInfo) -> Facts:
+    """The facts from 查课程."""
     return Facts(
         has_map=course.counts.points > 0,
         has_syllabus=course.counts.chapters > 0,
         confirmed=course.confirmed_at is not None,
-        has_map_draft=work.map_draft is not None,
     )
 
 

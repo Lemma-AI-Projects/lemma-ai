@@ -7,10 +7,13 @@ Nothing has a table of its own; everything rides on ai_messages.tool_json:
   {"type": "questionnaire", "questionnaireId", "questions": [...]};
 - the user message that answered carries
   {"type": "questionnaire_answer", "questionnaireId", "questions", "answers"},
-  the questions copied in so the receipt (and the course builder) can read
-  the answer without the card;
+  the questions copied in so the receipt (and whoever uses the answers) can
+  read the answer without the card;
 - its content_text is the answer written out, which is what the model reads
-  on later turns (history only ever hands the model text).
+  as the user's message on that turn and the turns after.
+
+A questionnaire is the same thing in every conversation: nothing here knows
+what the answers are for.
 
 Status is derived from that chain, never stored: answered once an answer to
 it exists; superseded when a later questionnaire was sent before it was
@@ -59,13 +62,9 @@ class QuestionnaireError(BusinessError):
 # ---------- the tool: questions -> card ----------
 
 
-def parse_questions(
-    args: dict[str, Any], *, slots: Sequence[str] | None
-) -> tuple[list[QuestionIn], list[dict[str, str]]]:
+def parse_questions(args: dict[str, Any]) -> tuple[list[QuestionIn], list[dict[str, str]]]:
     """(questions, errors) for an ask_questionnaire call; errors are
-    {loc, msg} for the model to correct. With `slots` (课程生成模式) a
-    question's slot must be one of them and no slot may repeat; without,
-    slots are dropped."""
+    {loc, msg} for the model to correct."""
     try:
         payload = QuestionnairePayload.model_validate(args)
     except ValidationError as exc:
@@ -73,21 +72,7 @@ def parse_questions(
             {"loc": ".".join(str(part) for part in error["loc"]), "msg": error["msg"]}
             for error in exc.errors()
         ]
-    questions = payload.questions
-    if slots is None:
-        return [q.model_copy(update={"slot": None}) for q in questions], []
-    errors: list[dict[str, str]] = []
-    seen: set[str] = set()
-    for index, question in enumerate(questions):
-        if question.slot is None:
-            continue
-        loc = f"questions.{index}.slot"
-        if question.slot not in slots:
-            errors.append({"loc": loc, "msg": f"slot 只能是 {'、'.join(slots)} 之一，或者不填"})
-        elif question.slot in seen:
-            errors.append({"loc": loc, "msg": f"「{question.slot}」已经有一道题了，一项只问一道"})
-        seen.add(question.slot)
-    return (questions if not errors else []), errors
+    return payload.questions, []
 
 
 def make_card(questions: Sequence[QuestionIn]) -> dict[str, Any]:
@@ -102,7 +87,6 @@ def make_card(questions: Sequence[QuestionIn]) -> dict[str, Any]:
                 "title": question.title,
                 "options": list(question.options),
                 "multiple": question.multiple,
-                **({"slot": question.slot} if question.slot else {}),
             }
             for index, question in enumerate(questions, start=1)
         ],
@@ -200,14 +184,20 @@ def open_card(tools: Sequence[dict[str, Any] | None]) -> dict[str, Any] | None:
     return None
 
 
-def pending_note(card: dict[str, Any]) -> str:
+def pending_note(card: dict[str, Any], *, replayed: bool) -> str:
     """What the model is told on a turn where an open questionnaire was not
-    answered (the user typed instead)."""
+    answered (the user typed instead). `replayed`: the call that sent it is
+    in the model's history with its questions (its return saying it is still
+    open — services/tool_records.py), so they are not repeated here. A
+    questionnaire sent before tool records were kept has no such call: its
+    questions are listed."""
+    if replayed:
+        return render_template("questionnaire_pending")
     questions = "\n".join(
         f"{number}. {question['title']}（选项：{' / '.join(question['options'])}）"
         for number, question in enumerate(card["questions"], start=1)
     )
-    return render_template("questionnaire_pending", {"questions": questions})
+    return render_template("questionnaire_pending_listed", {"questions": questions})
 
 
 async def answers_in(db: AsyncSession, *, conversation_id: uuid.UUID) -> list[dict[str, Any]]:

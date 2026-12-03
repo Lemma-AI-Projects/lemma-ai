@@ -2,10 +2,9 @@ from functools import lru_cache
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-_CHAT_MODELS = ("gemini-3.1-flash-lite", "google/gemini-2.5-flash")
-# 建课: the same model on both platforms (names as each platform's model list
-# gives them, checked 2026-11-30).
-_COURSE_MODELS = ("deepseek-v4.1-flash-1017", "deepseek/deepseek-v4.1-flash-1017")
+# One model for every use case, the same on both platforms (names as each
+# platform's model list gives them, checked 2026-11-30).
+_MODELS = ("deepseek-v4.1-flash-1017", "deepseek/deepseek-v4.1-flash-1017")
 
 
 def _default_chain(timeout_s: int, models: tuple[str, str]) -> list[dict[str, object]]:
@@ -32,25 +31,29 @@ def _primary_only(timeout_s: int, models: tuple[str, str]) -> list[dict[str, obj
     return _default_chain(timeout_s, models)[:1]
 
 
-# Default routing table: AiHubMix primary, OpenRouter backup (one fallback chain
-# per use case, lower priority wins). AI_ROUTES_JSON overrides it per use case
-# (a use case it names is replaced whole; the others keep these defaults).
-# Schema and validation live in ai/config.py.
-# 建课: drawing the map, redrawing edges, ruling and arranging the syllabus
-# each produce a long structured answer in one non-streamed call; measured
-# 2026-12-01 on deepseek-v4.1-flash-1017: drawing 70-90 s, redrawing ~50 s,
-# ruling over 30 s. These four run on AiHubMix only: OpenRouter's structured
-# output fails for them, so a backup attempt would only add waiting before the
-# same failure.
-# The course chat (课程生成模式) runs on the 建课 model; 60 s because the
-# timeout also bounds the wait for a streamed chunk while the model thinks.
+# Default routing table: one chain per use case, lower priority wins (a
+# backup platform follows the primary where there is one). AI_ROUTES_JSON
+# overrides it per use case (a use case it names is replaced whole; the
+# others keep these defaults). Schema and validation live in ai/config.py.
+#
+# Every use case runs on AiHubMix only for now:
+# - The ordinary chat and the course chat (课程生成模式) send earlier turns'
+#   tool calls back to the model as real tool calls and returns. That kind of
+#   history is only sent to a (platform, model) proven to take it — the list
+#   is in ai/config.py, checked at startup — and OpenRouter has not been
+#   tested with it. They share one model, so a conversation never changes
+#   models when its course is confirmed or deleted; 60 s because the timeout
+#   also bounds the wait for a streamed chunk while the model thinks.
+# - 建课: drawing the map and arranging the syllabus each produce a long
+#   structured answer in one non-streamed call (measured 2026-12-01 on
+#   deepseek-v4.1-flash-1017: drawing 70-90 s). OpenRouter's structured
+#   output fails for them, so a backup attempt would only add waiting before
+#   the same failure.
 DEFAULT_AI_ROUTES: dict[str, list[dict[str, object]]] = {
-    "text_chat": _default_chain(30, _CHAT_MODELS),
-    "course_chat": _default_chain(60, _COURSE_MODELS),
-    "course_map_draw": _primary_only(180, _COURSE_MODELS),
-    "course_map_redraw": _primary_only(120, _COURSE_MODELS),
-    "course_map_ruling": _primary_only(120, _COURSE_MODELS),
-    "course_syllabus": _primary_only(180, _COURSE_MODELS),
+    "text_chat": _primary_only(60, _MODELS),
+    "course_chat": _primary_only(60, _MODELS),
+    "course_map_draw": _primary_only(180, _MODELS),
+    "course_syllabus": _primary_only(180, _MODELS),
 }
 
 

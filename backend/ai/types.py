@@ -21,14 +21,34 @@ class AIUseCase(StrEnum):
     COURSE_CHAT = "course_chat"
     # 建课流程 (services/course_builder): one use case per AI call of the flow.
     COURSE_MAP_DRAW = "course_map_draw"
-    COURSE_MAP_REDRAW = "course_map_redraw"
-    COURSE_MAP_RULING = "course_map_ruling"
     COURSE_SYLLABUS = "course_syllabus"
+
+
+class PastToolCall(BaseModel):
+    """A tool call of an earlier turn, shown to the model again as it
+    happened: the arguments it gave and what is kept of the tool's return.
+    Lemma's own record (services write it when the tool runs), not a
+    framework message.
+
+    `step`: which of that turn's model responses issued the call (from 1).
+    `at`: how many characters of the turn's text had been said by then.
+    Together they put the turn's text and calls back in their order.
+    """
+
+    tool: str
+    args: dict[str, Any] = Field(default_factory=dict)
+    result: dict[str, Any] = Field(default_factory=dict)
+    step: int = 1
+    at: int = 0
 
 
 class ChatMessage(BaseModel):
     role: Literal["system", "user", "assistant"]
     content: str | list[dict[str, Any]]
+    # Assistant messages only: the tools that turn called, replayed to the
+    # model as real tool calls and returns (ai/conversion.to_history). With
+    # calls, `content` is what the model itself said and may be empty.
+    tool_calls: list[PastToolCall] = Field(default_factory=list)
 
 
 class TokenUsage(BaseModel):

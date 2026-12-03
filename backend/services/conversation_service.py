@@ -8,6 +8,7 @@ conversation exists — "not yours" and "not there" are both None -> 404.
 import json
 import logging
 import uuid
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Any
 
@@ -148,6 +149,21 @@ async def first_user_message(
     return result.scalar_one_or_none()
 
 
+async def course_requirements(
+    db: AsyncSession, *, conversation_id: uuid.UUID
+) -> dict[str, Any]:
+    """A course conversation's slot table as the row holds it right now
+    ({} before anything was filled in). Read fresh where a decision depends
+    on it: an earlier turn's write may land after a later turn started.
+    Ownership is checked by the caller."""
+    result = await db.execute(
+        select(AiConversation.course_requirements_json).where(
+            AiConversation.id == conversation_id
+        )
+    )
+    return result.scalar_one_or_none() or {}
+
+
 async def rename_conversation(
     db: AsyncSession, conversation: AiConversation, *, title: str
 ) -> AiConversation:
@@ -175,36 +191,49 @@ _PERSIST_TURN_NEW_CONVERSATION = text(
     """
     WITH conv AS (
         INSERT INTO ai_conversations
-            (id, user_id, title, project_id, course_settings_json, created_at, updated_at)
+            (id, user_id, title, project_id, course_settings_json,
+             course_requirements_json, created_at, updated_at)
         VALUES (:conversation_id, :user_id, :title, :project_id,
-                CAST(:course_settings AS jsonb), now(), now())
+                CAST(:course_settings AS jsonb),
+                CAST(:requirements_put AS jsonb), now(), now())
     )
     INSERT INTO ai_messages
         (id, conversation_id, role, content_text, reasoning_text,
-         raw_parts_json, tool_json, created_at)
+         raw_parts_json, tool_json, tool_log_json, created_at)
     VALUES
         (:user_msg_id, :conversation_id, 'user', :user_content,
-         NULL, NULL, CAST(:user_tool_json AS jsonb), :user_sent_at),
+         NULL, NULL, CAST(:user_tool_json AS jsonb), NULL, :user_sent_at),
         (:assistant_msg_id, :conversation_id, 'assistant', :assistant_content,
          :assistant_reasoning_text, CAST(:raw_parts AS jsonb),
-         CAST(:tool_json AS jsonb), :assistant_at)
+         CAST(:tool_json AS jsonb), CAST(:tool_log AS jsonb), :assistant_at)
     """
 )
 
+# The slot-table edits of a course conversation's turn are merged onto
+# whatever the row holds NOW (not onto what the turn read when it started):
+# keys removed, then keys put, every other key untouched. Two turns whose
+# writes land in either order both keep their edits.
 _PERSIST_TURN_EXISTING_CONVERSATION = text(
     """
     WITH msgs AS (
         INSERT INTO ai_messages
             (id, conversation_id, role, content_text, reasoning_text,
-             raw_parts_json, tool_json, created_at)
+             raw_parts_json, tool_json, tool_log_json, created_at)
         VALUES
             (:user_msg_id, :conversation_id, 'user', :user_content,
-             NULL, NULL, CAST(:user_tool_json AS jsonb), :user_sent_at),
+             NULL, NULL, CAST(:user_tool_json AS jsonb), NULL, :user_sent_at),
             (:assistant_msg_id, :conversation_id, 'assistant', :assistant_content,
              :assistant_reasoning_text, CAST(:raw_parts AS jsonb),
-             CAST(:tool_json AS jsonb), :assistant_at)
+             CAST(:tool_json AS jsonb), CAST(:tool_log AS jsonb), :assistant_at)
     )
-    UPDATE ai_conversations SET updated_at = now()
+    UPDATE ai_conversations SET
+        updated_at = now(),
+        course_requirements_json = CASE
+            WHEN CAST(:requirements_put AS jsonb) IS NULL THEN course_requirements_json
+            ELSE (COALESCE(course_requirements_json, '{}'::jsonb)
+                  - CAST(:requirements_remove AS text[]))
+                 || CAST(:requirements_put AS jsonb)
+        END
     WHERE id = :conversation_id
     """
 )
@@ -224,11 +253,22 @@ async def persist_turn(
     assistant_reasoning_text: str | None = None,
     tool_ref: dict[str, Any] | None = None,
     user_tool_ref: dict[str, Any] | None = None,
+    tool_log: dict[str, Any] | None = None,
+    requirements_put: dict[str, Any] | None = None,
+    requirements_remove: Sequence[str] = (),
 ) -> None:
     """Write one finished turn (user + assistant) atomically, in one roundtrip.
 
     tool_ref is the card attached to the assistant message; user_tool_ref the
-    one on the user message (a questionnaire answer).
+    one on the user message (a questionnaire answer). tool_log is the
+    assistant message's record of the tools the turn called
+    (services/tool_records.py).
+
+    requirements_put / requirements_remove are a course conversation's edits
+    to its slot table this turn (keys to put, keys to remove; put None = the
+    table is left alone). They are merged in the database onto the row's
+    current table, in this same statement, never written over it: the turn
+    before may still be on its way in when this one started.
 
     For a NEW conversation (new_conversation_title set) the conversation row
     itself lands in the same statement: a conversation only exists once it
@@ -256,6 +296,8 @@ async def persist_turn(
         "raw_parts": json.dumps(raw_parts) if raw_parts is not None else None,
         "tool_json": json.dumps(tool_ref) if tool_ref is not None else None,
         "user_tool_json": json.dumps(user_tool_ref) if user_tool_ref is not None else None,
+        "tool_log": json.dumps(tool_log) if tool_log is not None else None,
+        "requirements_put": json.dumps(requirements_put) if requirements_put is not None else None,
     }
     if new_conversation_title is not None:
         statement = _PERSIST_TURN_NEW_CONVERSATION
@@ -271,6 +313,7 @@ async def persist_turn(
         }
     else:
         statement = _PERSIST_TURN_EXISTING_CONVERSATION
+        params["requirements_remove"] = list(requirements_remove)
     try:
         async with engine.connect() as connection:
             autocommit = await connection.execution_options(

@@ -11,14 +11,13 @@ import pytest
 from services.course_builder.steps import STEPS, current_step, page_status
 from services.course_builder.types import Facts, RunState
 
-NOTHING = Facts(has_map=False, has_syllabus=False, confirmed=False, has_map_draft=False)
+NOTHING = Facts(has_map=False, has_syllabus=False, confirmed=False)
 
 
 @pytest.mark.parametrize(
     ("facts", "step"),
     [
         (NOTHING, "draw_map"),  # 有问答对，没有知识地图 -> 生成知识地图
-        (replace(NOTHING, has_map_draft=True), "cross_check_map"),  # ... 检查地图
         (replace(NOTHING, has_map=True), "arrange_syllabus"),  # 有知识地图，没有课表 -> 排课
         (replace(NOTHING, has_map=True, has_syllabus=True), "review"),  # 有课表，没有确认 -> 过目
         (replace(NOTHING, has_map=True, has_syllabus=True, confirmed=True), "done"),  # 确认了
@@ -28,8 +27,10 @@ def test_current_step(facts: Facts, step: str) -> None:
     assert current_step(facts) == step
 
 
-def test_the_table_starts_at_the_knowledge_map() -> None:
-    assert [step.name for step in STEPS] == ["draw_map", "cross_check_map", "arrange_syllabus", "review"]
+def test_the_table_is_map_then_syllabus_then_review() -> None:
+    """The map goes straight from drawing to the syllabus: no check step in between."""
+    assert [step.name for step in STEPS] == ["draw_map", "arrange_syllabus", "review"]
+    assert current_step(replace(NOTHING, has_map=True)) == "arrange_syllabus"
 
 
 NOW = datetime(2026, 11, 30, 12, 0, tzinfo=UTC)

@@ -15,7 +15,6 @@ from services import chat_service, conversation_service
 from services.chat_service import TurnContext
 from services.conversation_tool_service import TurnToolContext, build_global_tools
 
-SLOTS = ("主题", "范围", "目的", "深度", "起点", "讲解风格")
 ARGS = {"questions": [{"title": "掌握到什么程度？", "options": ["刚入门", "很熟"]}]}
 
 
@@ -27,18 +26,18 @@ async def call(binding: Any, args: dict) -> Any:
     return [result async for result in binding.handler(ToolCall(name=binding.spec.name, args=args))][0]
 
 
-def test_the_switch_decides_in_ordinary_chat_and_the_course_chat_always_has_it(monkeypatch) -> None:
+def test_the_switch_decides_in_ordinary_chat_and_a_caller_may_always_have_it(monkeypatch) -> None:
     monkeypatch.setattr(settings, "chat_questionnaire_enabled", False)
     assert "ask_questionnaire" not in names(build_global_tools(user_id=uuid.uuid4(), conversation_id=None))
-    course = build_global_tools(user_id=uuid.uuid4(), conversation_id=None, questionnaire_slots=SLOTS)
-    spec = course[-1].spec
-    assert spec.name == "ask_questionnaire"
-    assert spec.parameters["properties"]["questions"]["items"]["properties"]["slot"]["enum"] == list(SLOTS)
+    asked_for = build_global_tools(user_id=uuid.uuid4(), conversation_id=None, questionnaire=True)
+    assert asked_for[-1].spec.name == "ask_questionnaire"
 
     monkeypatch.setattr(settings, "chat_questionnaire_enabled", True)
     plain = build_global_tools(user_id=uuid.uuid4(), conversation_id=None)
     assert names(plain)[-1] == "ask_questionnaire"
-    assert "slot" not in plain[-1].spec.parameters["properties"]["questions"]["items"]["properties"]
+    # One declaration, whoever binds it.
+    assert plain[-1].spec == asked_for[-1].spec
+    assert set(plain[-1].spec.parameters["properties"]["questions"]["items"]["properties"]) == {"title", "options", "multiple"}
 
 
 async def test_the_handler_sends_one_card_and_ends_the_turn(monkeypatch) -> None:

@@ -58,8 +58,6 @@ _STRUCTURED_AGENTS: dict[AIUseCase, Agent[LemmaDeps, Any]] = {
     use_case: _build_structured_agent(str)
     for use_case in (
         AIUseCase.COURSE_MAP_DRAW,
-        AIUseCase.COURSE_MAP_REDRAW,
-        AIUseCase.COURSE_MAP_RULING,
         AIUseCase.COURSE_SYLLABUS,
     )
 }

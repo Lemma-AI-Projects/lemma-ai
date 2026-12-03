@@ -1,0 +1,1 @@
+这次没有写入，槽位表没有变。按 errors 里每一条的原因改正后，重新调用 write_course_slots。
