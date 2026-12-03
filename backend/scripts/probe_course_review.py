@@ -15,11 +15,14 @@ Run (from backend/):
     uv run python scripts/probe_course_review.py --user-id <uuid> --group revise
     uv run python scripts/probe_course_review.py --user-id <uuid> --group review
 
-acceptance — two kinds of history, three requests each (accepted: content,
-  no error):
+acceptance — three kinds of history, three requests each (accepted:
+  content, no error):
   a. a 系统通知 in a user's place, the closing answer with the course's
      questionnaire call, then the answer to it (the confirming turn);
-  b. a failed closing turn, the retry, then a successful closing turn.
+  b. a failed closing turn, the retry, then a successful closing turn;
+  c. the user typed while the course was being built and the closing landed
+     before his turn's answer: a user message right before the 系统通知,
+     then two assistant messages in a row.
 revise — the revision step alone on 小林's version, six requests twice:
   pass line: 11 of 12 come back passing the checks; the three that only touch
   the syllabus leave the map alone all 6 times; the volume conflict stays in
@@ -622,9 +625,20 @@ async def acceptance_group(course: Course, user_id: uuid.UUID, runs: int) -> dic
         ]
         return rows, {"user_text": ready}
 
+    def typed_while_building() -> tuple[list[Any], dict[str, Any]]:
+        """The user typed while the course was being built and the run's
+        closing landed before his turn's answer: his message right before
+        the 系统通知, then two assistant messages in a row, each with its
+        questionnaire call."""
+        closing, _ = decision_row("review", intro(course))
+        reply, _ = decision_row("review", "还在生成，稍等一下。")
+        rows = [*course.rows, Row("user", "怎么样了？"), notification_row(ready, "ready"), closing, reply]
+        return rows, {"user_text": QUESTION, "words": QUESTION}
+
     kinds = {
         "a  a 系统通知, the closing answer with the course questionnaire, then its answer": confirming,
         "b  a failed closing turn, the retry, then a successful closing turn": retried_then_ready,
+        "c  a user message right before a 系统通知, then two assistant messages in a row": typed_while_building,
     }
     for name, build in kinds.items():
         outcomes = []

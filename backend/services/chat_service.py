@@ -21,10 +21,12 @@ A conversation started with course settings is in 课程生成模式
 (services/course_conversation_service.py): its turns get the course chat's
 prompt, model and tools until the course is confirmed or deleted. Answering
 the course's decision questionnaire with a fixed option (confirm, try
-again, keep the previous version) is carried out before the stream starts;
-that turn is always written — with a fallback sentence when the model
-fails, ending with `done`. A turn at review or failed that ends without the
-questionnaire gets it from the program.
+again, keep the previous version) is carried out before the stream starts.
+That turn, and a turn in which revise_course started a revision, is always
+written — with a fallback sentence when the model says nothing or fails,
+ending with `done`. A turn that ends with the course at review or failed
+(read again when the turn ends) without the questionnaire gets it from the
+program.
 
 Every turn keeps a record of the tools it called (services/tool_records.py,
 written with the assistant message), and the model's history is rebuilt from
@@ -298,10 +300,19 @@ async def stream_turn(context: TurnContext) -> AsyncIterator[AIChunk]:
     calls: list[dict[str, Any]] = []  # the turn's tool record, filled as tools return
     persist_task: asyncio.Task[Any] | None = None
 
+    def acted_text() -> str | None:
+        """Set once the program did something on this turn that the
+        conversation must show — it carried out what the user picked before
+        the turn, or a revision was started during it. Such a turn is always
+        written: with this sentence when the model says nothing or fails."""
+        if context.executed_text is not None:
+            return context.executed_text
+        return course_state.acted_text if course_state is not None else None
+
     def ensure_persist_scheduled() -> asyncio.Task[Any] | None:
         nonlocal persist_task
         said = "".join(parts)  # what the model itself said
-        assistant_text = said or context.executed_text or fallback_text or ""
+        assistant_text = said or acted_text() or fallback_text or ""
         assistant_reasoning_text = reasoning_text or "".join(reasoning_parts) or None
         if persist_task is None and assistant_text:
             requirements_put, requirements_remove = course_conversation_service.slot_changes(context.course)
@@ -375,7 +386,7 @@ async def stream_turn(context: TurnContext) -> AsyncIterator[AIChunk]:
                 calls.append(entry)
                 tool_ref, fallback_text = card, card_fallback
                 yield AIChunk(kind="tool", tool=card)
-        text_instead = context.executed_text or fallback_text
+        text_instead = acted_text() or fallback_text
         if not parts and text_instead:
             # Sent to the page, kept as the message's text; not the
             # model's own words (the tool record says so).
@@ -403,9 +414,10 @@ async def stream_turn(context: TurnContext) -> AsyncIterator[AIChunk]:
                 # "next message races the write" window is covered by
                 # prepare_turn's in-flight grace retry.
                 ensure_persist_scheduled()
-            elif chunk.kind == "error" and context.executed_text is not None:
-                # What the user picked was already carried out: the turn is
-                # written and ends as a turn, not as an error.
+            elif chunk.kind == "error" and acted_text() is not None:
+                # What the user picked was already carried out, or a revision
+                # was started: the turn is written and ends as a turn, not as
+                # an error.
                 async for extra in ending():
                     yield extra
                 ensure_persist_scheduled()

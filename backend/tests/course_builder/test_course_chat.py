@@ -154,6 +154,24 @@ def test_tools_by_stage() -> None:
     assert "load_skill" in confirmed  # ordinary chat tools stay
 
 
+def held(stage: str, built: BuildView, kind: str, option: str) -> CourseTurn:
+    return turn(stage, built, state(), decision=ccs.course_builder.read_decision(kind, [option]))  # type: ignore[arg-type]
+
+
+def test_no_decision_tool_right_after_the_user_said_not_yet() -> None:
+    not_yet = tools(held("review", build("review", "waiting_user"), "review", "先不确认，我再看看"))
+    assert "read_course_outline" in not_yet and not {"ask_course_decision", "revise_course"} & set(not_yet)
+    no_retry = tools(held("failed", build("draw_map", "failed", "ai_timeout"), "retry", "先不试了"))
+    assert not {"ask_course_decision", "revise_course", "read_course_outline"} & set(no_retry)
+
+
+def test_the_fallback_after_trying_again_says_what_started() -> None:
+    read = ccs.course_builder.read_decision
+    assert ccs.executed_text("retry", read("retry", ["再试一次"]), LIN) == "已经重新开始生成。"
+    assert ccs.executed_text("revise_failed", read("revise_failed", ["再试一次"]), LIN) == "已经重新开始修改。"
+    assert ccs.executed_text("revise_failed", read("revise_failed", ["不改了，用上一版"]), LIN) == "好的，这次不改了，课程还是上一版。"
+
+
 def test_the_revision_takes_what_the_user_wrote_himself() -> None:
     read = ccs.course_builder.read_decision
     assert ccs.words_of(typed="自由落体那部分先不要，开学不讲。", decision=None) == ("自由落体那部分先不要，开学不讲。", "typed")
@@ -204,7 +222,20 @@ def test_the_questionnaire_a_stage_asks(course_turn: CourseTurn, kind: str | Non
     assert course_turn.decision_kind == kind
 
 
-async def test_the_program_sends_the_questionnaire_when_the_turn_did_not() -> None:
+def build_is(monkeypatch: pytest.MonkeyPatch, built: BuildView | None) -> list[int]:
+    """What the build reads as when a turn ends; the list counts the reads."""
+    reads: list[int] = []
+
+    async def build_now(**_: Any) -> BuildView | None:
+        reads.append(1)
+        return built
+
+    monkeypatch.setattr(ccs, "build_now", build_now)
+    return reads
+
+
+async def test_the_program_sends_the_questionnaire_when_the_turn_did_not(monkeypatch: pytest.MonkeyPatch) -> None:
+    build_is(monkeypatch, REVIEW.build)
     _, review = turn_tools(REVIEW)
     sent = await ccs.program_card(review, step=2, at=10)
     assert sent is not None
@@ -213,16 +244,41 @@ async def test_the_program_sends_the_questionnaire_when_the_turn_did_not() -> No
     assert entry == {"tool": "ask_course_decision", "args": {}, "result": {"status": "sent", "kind": "review", "questionnaireId": card["questionnaireId"]}, "step": 2, "at": 10}
     assert fallback.startswith("课程好了")
     assert await ccs.program_card(review, step=3, at=0) is None  # one card a turn
+    build_is(monkeypatch, FAILED.build)
     _, failed = turn_tools(FAILED)
     sent = await ccs.program_card(failed, step=1, at=0)
     assert sent is not None and "停在「排课」这一步" in sent[2]
 
 
-async def test_no_program_questionnaire_when_it_is_not_due() -> None:
+async def test_where_the_course_stands_is_read_again_when_the_turn_ends(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The turn's start does not decide: a run may end while the turn goes on."""
+    # Started while drawing; the closing turn was written meanwhile.
+    build_is(monkeypatch, REVIEW.build)
     _, drawing = turn_tools(DRAWING)
-    assert await ccs.program_card(drawing, step=1, at=0) is None  # nothing to decide
-    held = turn("review", build("review", "waiting_user"), state(), decision=ccs.course_builder.read_decision("review", ["先不确认，我再看看"]))
-    _, holding = turn_tools(held)
+    sent = await ccs.program_card(drawing, step=1, at=0)
+    assert sent is not None and sent[1]["result"]["kind"] == "review"
+    # Started while drawing; the run failed meanwhile.
+    build_is(monkeypatch, FAILED.build)
+    _, drawing = turn_tools(DRAWING)
+    sent = await ccs.program_card(drawing, step=1, at=0)
+    assert sent is not None and sent[1]["result"]["kind"] == "retry" and "停在「排课」这一步" in sent[2]
+    # Started at review; a revision is running now (started elsewhere).
+    build_is(monkeypatch, REVISING.build)
+    _, review = turn_tools(REVIEW)
+    assert await ccs.program_card(review, step=1, at=0) is None
+    # Confirmed meanwhile, or the course gone.
+    for now in (CONFIRMED.build, None):
+        build_is(monkeypatch, now)
+        _, review = turn_tools(REVIEW)
+        assert await ccs.program_card(review, step=1, at=0) is None
+
+
+async def test_no_program_questionnaire_when_it_is_not_due(monkeypatch: pytest.MonkeyPatch) -> None:
+    build_is(monkeypatch, DRAWING.build)
+    _, drawing = turn_tools(DRAWING)
+    assert await ccs.program_card(drawing, step=1, at=0) is None  # still running: nothing to decide
+    reads = build_is(monkeypatch, REVIEW.build)
+    _, holding = turn_tools(held("review", build("review", "waiting_user"), "review", "先不确认，我再看看"))
     assert await ccs.program_card(holding, step=1, at=0) is None  # he just said not yet
     _, revising = turn_tools(REVIEW)
     revising.revision_started = True
@@ -230,6 +286,11 @@ async def test_no_program_questionnaire_when_it_is_not_due() -> None:
     _, sent = turn_tools(REVIEW)
     sent.ctx.card_emitted = True
     assert await ccs.program_card(sent, step=1, at=0) is None  # the course chat sent it
+    # Before the hand-over and after confirming there is nothing to watch.
+    for settled in (ASKING, CONFIRMED):
+        _, other = turn_tools(settled)
+        assert await ccs.program_card(other, step=1, at=0) is None
+    assert reads == []  # none of these read the build
 
 
 def test_submitted_questions_get_their_numbers_across_questionnaires() -> None:

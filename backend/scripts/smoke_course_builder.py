@@ -101,9 +101,11 @@ CHAT_USE_CASES = {AIUseCase.COURSE_CHAT, AIUseCase.TEXT_CHAT}
 
 SCENARIO = [""]
 DOUBLE_DELIVERY = "the same run delivered twice at once"
+# Its builder calls run while a chat request is open, which may hold a connection of its own.
+INTERLEAVED = "typed while the course is being built, the run's closing lands before the turn ends: the turn sends the questionnaire anew"
 STARTED = time.monotonic()
 SECTIONS = {"done": 0, "total": 0}
-FAKE_SECTIONS = 41
+FAKE_SECTIONS = 44
 
 
 def elapsed() -> str:
@@ -652,7 +654,7 @@ async def xiao_lin(client: AsyncClient, fake: FakeAI, user_id: uuid.UUID, create
 
     section("小林: the hand-over is refused one slot short, the slot is filled, then it passes")
     last_slot = {"slots": [{"slot": "讲解风格", "from_question": "1.3"}]}
-    since = fake.say([START], [write(last_slot)], [START], ["需求齐了，课程开始生成了，几分钟后在卡片上过目、确认。"])
+    since = fake.say([START], [write(last_slot)], [START], ["需求齐了，课程开始生成了，大概一两分钟，好了我来告诉你。"])
     status, stream, _ = await chat.answer(second_card, s.answers("lin", "④ 第二轮"))
     returns = fake.tool_returns(since)
     check(
@@ -1350,11 +1352,27 @@ async def revisions(client: AsyncClient, fake: FakeAI, user_id: uuid.UUID, creat
     check(not LAUNCH.queued and (await course_info(user_id, course_id)).counts.lessons == 6, "nothing started, the course unchanged")
     check(card_of(stream).get("type") == "questionnaire" and kind_of(await last_assistant(chat.id)) == "review", "the review questionnaire again")
 
-    section("a typed revision fails: nothing changes; 再试一次 (its model failing) takes the same request")
+    section("a typed revision (the model failing right after revise_course): the turn is written; the revision fails: nothing changes; 再试一次 (its model failing) takes the same request")
     before_titles = await titles(user_id, course_id)
     words2 = "每节课的标题改得口语一点，别太像课本。"
-    fake.say([REVISE], ["好，开始改了。"])
-    await chat.type(words2)
+    before = len(await messages_of(chat.id))
+    fake.say([REVISE], BROKEN)
+    status, stream, _ = await chat.type(words2)
+    said = [d["text"] for e, d in stream if e == "delta"]
+    check(
+        status == 200 and events(stream)[-1] == "done" and "error" not in events(stream) and said == [ccs.REVISION_STARTED_TEXT],
+        f"the model failed after revise_course started the revision: the fallback sentence, then done ({events(stream)})",
+    )
+    messages = await messages_of(chat.id)
+    log = messages[-1].tool_log_json or {}
+    check(
+        len(messages) == before + 2 and messages[-2].content_text == words2 and messages[-1].content_text == ccs.REVISION_STARTED_TEXT,
+        "his words and the fallback sentence are in the conversation",
+    )
+    check(
+        [(c["tool"], c["result"]["status"]) for c in log.get("calls", [])] == [("revise_course", "started")] and log.get("silent") is True and messages[-1].tool_json is None,
+        "with the tool record of the revision started; kept as not the model's words; no card",
+    )
     request = (await build_record(course_id)).revisions_json[-1]
     check((request["words"], request["source"]) == (words2, "typed"), "the request: the whole typed message")
     fake.answer(AIUseCase.COURSE_REVISE, BROKEN)
@@ -1370,9 +1388,9 @@ async def revisions(client: AsyncClient, fake: FakeAI, user_id: uuid.UUID, creat
     before = len(await messages_of(chat.id))
     fake.say(BROKEN)
     status, stream, _ = await chat.answer(await last_card(chat.id), ["再试一次"])
-    check(status == 200 and events(stream) == ["delta", "done"] and stream[0][1]["text"] == "已经重新开始生成。", f"the model failed after 再试一次 was carried out: the fallback sentence, then done ({events(stream)})")
+    check(status == 200 and events(stream) == ["delta", "done"] and stream[0][1]["text"] == "已经重新开始修改。", f"the model failed after 再试一次 was carried out: the fallback sentence (修改, not 生成), then done ({events(stream)})")
     messages = await messages_of(chat.id)
-    check(len(messages) == before + 2 and messages[-2].content_text.endswith("回答：再试一次") and messages[-1].content_text == "已经重新开始生成。", "the answer and the fallback sentence are written")
+    check(len(messages) == before + 2 and messages[-2].content_text.endswith("回答：再试一次") and messages[-1].content_text == "已经重新开始修改。", "the answer and the fallback sentence are written")
     record = await build_record(course_id)
     check(record.run_status == "running" and len(record.revisions_json) == 2 and record.revisions_json[-1]["words"] == words2, "a run started with the same request")
     fake.answer(AIUseCase.COURSE_REVISE, BROKEN)
@@ -1479,6 +1497,79 @@ async def dead_tasks(client: AsyncClient, fake: FakeAI, user_id: uuid.UUID, crea
     check(build["status"] == "failed" and not LAUNCH_CLOSE.queued, "the poll after enqueues nothing")
 
 
+def parts_of(messages: list[ModelMessage]) -> list[tuple[str, str]]:
+    """(part kind, its text) of every part a request was sent, in order."""
+    return [(part.part_kind, str(getattr(part, "content", ""))) for message in messages for part in message.parts]
+
+
+async def interleaved(client: AsyncClient, fake: FakeAI, user_id: uuid.UUID, created: list[uuid.UUID], conversations: list[uuid.UUID]) -> None:
+    section(INTERLEAVED)
+    chat = Chat(client, conversations)
+    course_id = await built_course(chat, fake, user_id, created, run=False)
+    assert chat.id is not None
+    queue_map_and_syllabus(fake)
+    # While the typed turn's model is answering, the run goes to its end,
+    # closing turn included: the closing's request is made inside the typed
+    # turn's, so its scripted step comes first.
+    fake.at_next_chat.append(LAUNCH.drain)
+    closing_said, reply = "课程生成好了，请过目。", "还在生成，稍等一下。"
+    since = fake.say(closing(closing_said), [reply])
+    status, stream, _ = await chat.type("怎么样了？")
+    check(
+        "【现在：系统正在生成或修改课程】" in fake.instructions(since) and "ask_course_decision" not in fake.tool_names(since),
+        "the turn started while building: the building part of the SOP, no decision tool",
+    )
+    new_card = card_of(stream)
+    check(
+        status == 200 and events(stream) == ["delta", "usage", "tool", "done"] and new_card.get("questions", [{}])[0].get("options", [None])[0] == "确认，就按这一版",
+        f"by its end the course is at review: the build was read again and the program sent the review questionnaire ({events(stream)})",
+    )
+    rows = (await messages_of(chat.id))[-4:]
+    check(
+        [(m.role, m.content_text[:6]) for m in rows] == [("user", "怎么样了？"), ("system", "【系统通知】"), ("assistant", closing_said[:6]), ("assistant", reply[:6])],
+        f"stored order: his message, the 系统通知, the closing answer, the turn's answer ({[m.role for m in rows]})",
+    )
+    listed = (await client.get(f"/api/v1/conversations/{chat.id}/messages")).json()
+    check(
+        [m["tool"]["status"] for m in listed[-2:]] == ["closed", "open"] and listed[-1]["tool"]["questionnaireId"] == new_card.get("questionnaireId"),
+        "GET messages: the closing's questionnaire is closed (the turn's answer follows it), the turn's is open",
+    )
+    build = (await client.get(f"/api/v1/courses/{course_id}/build")).json()
+    check((build["step"], build["status"]) == ("review", "waiting_user") and kind_of(rows[-1]) == "review", "review, waiting_user")
+
+    section("the turn after: a user message right before the 系统通知 and two answers in a row are replayed; 先不确认 gets no decision tool")
+    since = fake.say(["好的，想好了随时告诉我。"])
+    status, stream, _ = await chat.answer(new_card, ["先不确认，我再看看"])
+    _use_case, messages, _info = fake.chat_seen[since]
+    tail = parts_of(messages)[-9:]
+    check(
+        [kind for kind, _ in tail] == ["user-prompt", "user-prompt", "text", "tool-call", "tool-return", "text", "tool-call", "tool-return", "user-prompt"]
+        and tail[0][1] == "怎么样了？"
+        and tail[1][1].startswith("【系统通知】")
+        and (tail[2][1], tail[5][1]) == (closing_said, reply)
+        and tail[8][1].startswith("【问卷回答】"),
+        f"the history as stored: user, 系统通知 (in the user's place), the closing answer and its call, the turn's answer and its call ({[kind for kind, _ in tail]})",
+    )
+    decisions = [r[2] for r in fake.replayed(since) if r[0] == "ask_course_decision"]
+    check(
+        [r["now"][:3] for r in decisions[-2:]] == ["已关闭", "用户已"],
+        f"the two questionnaires' returns: the closing's closed, the turn's answered ({[r.get('now') for r in decisions[-2:]]})",
+    )
+    check(
+        status == 200 and "ask_course_decision" not in fake.tool_names(since) and "read_course_outline" in fake.tool_names(since),
+        f"after 先不确认: no decision tool, the outline stays ({sorted(fake.tool_names(since))})",
+    )
+    check(not card_of(stream) and "系统什么都没做" in fake.instructions(since), "no questionnaire this turn; told nothing was done")
+
+    section("then typing brings the questionnaire back, and 确认 confirms")
+    fake.say(["要确认的话，在问卷里点一下。"])
+    status, stream, _ = await chat.type("那就这样吧")
+    check(card_of(stream).get("type") == "questionnaire" and (await course_info(user_id, course_id)).confirmed_at is None, "the review questionnaire again; not confirmed by typing")
+    fake.say(["已经确认，课程排进日程了。"])
+    status, _, _ = await chat.answer(card_of(stream), ["确认，就按这一版"])
+    check(status == 200 and (await course_info(user_id, course_id)).confirmed_at is not None, "confirmed")
+
+
 async def fake_smoke(client: AsyncClient, user_id: uuid.UUID, created: list[uuid.UUID], conversations: list[uuid.UUID]) -> None:
     fake = FakeAI()
     fake.install()
@@ -1494,9 +1585,10 @@ async def fake_smoke(client: AsyncClient, user_id: uuid.UUID, created: list[uuid
     await schedule_lock_cases(client, fake, user_id, created, conversations, course_b, course_c)
     await revisions(client, fake, user_id, created, conversations)
     await dead_tasks(client, fake, user_id, created, conversations)
+    await interleaved(client, fake, user_id, created, conversations)
     await deletions(client, fake, user_id, conversations, course_b, course_c, course_open)
     section("connections while a builder model answers")
-    single = [(sc, uc, n) for sc, uc, n in fake.pool_during_calls if sc != DOUBLE_DELIVERY]
+    single = [(sc, uc, n) for sc, uc, n in fake.pool_during_calls if sc not in (DOUBLE_DELIVERY, INTERLEAVED)]
     busy = [(sc, uc, n) for sc, uc, n in single if n]
     check(bool(single) and not busy, f"no pooled connection checked out while a builder model answered ({len(single)} requests; busy: {busy})")
 

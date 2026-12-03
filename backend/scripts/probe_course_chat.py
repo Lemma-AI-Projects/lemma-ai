@@ -790,7 +790,7 @@ def _lin_handed_over(conversation: Conversation) -> None:
         Row("user", questionnaire_service.render_answer_text(card["questions"], answer["answers"]), answer),
         Row(
             "assistant",
-            "需求齐了，课程开始生成了，大概要几分钟。好了以后在卡片上过目、确认。",
+            "需求齐了，课程开始生成了，大概一两分钟，好了我来告诉你。",
             {"type": "course_build", "courseId": "probe"},
             {"calls": calls},
         ),

@@ -27,9 +27,10 @@ the run went, and its answer ends with the decision questionnaire. What the
 user picks there is carried out by the program before the turn's stream
 starts (take_decision): confirm, try again, keep the previous version. What
 he writes himself, in 「其他」 or typed, the course chat reads; a revision
-is started only through revise_course, with his words verbatim. A turn at
-review or failed that ends without the questionnaire (and without starting
-a revision) gets it from the program (program_card).
+is started only through revise_course, with his words verbatim. A turn that
+ends with the course at review or failed — as read again at that moment —
+without the questionnaire (and without starting a revision) gets it from
+the program (program_card).
 
 The requirements live on the slot table (槽位表,
 ai_conversations.course_requirements_json; rules in
@@ -214,11 +215,7 @@ class CourseTurn:
     def decision_kind(self) -> DecisionKind | None:
         """The decision questionnaire this stage asks; None when nothing is
         for the user to decide."""
-        if self.stage == "review":
-            return "review"
-        if self.stage == "failed" and self.build is not None:
-            return "revise_failed" if self.build.step == "revise" else "retry"
-        return None
+        return decision_kind_of(self.build)
 
 
 def words_of(
@@ -240,6 +237,29 @@ def _stage_of(build: BuildView) -> Stage:
     if build.status == "failed":
         return "failed"
     return "review"
+
+
+def decision_kind_of(build: BuildView | None) -> DecisionKind | None:
+    """The decision questionnaire a build asks for as it stands: review once
+    a version is ready, retry / revise_failed when the last run failed; None
+    while a run is going on, once confirmed, or without a build."""
+    if build is None:
+        return None
+    stage = _stage_of(build)
+    if stage == "review":
+        return "review"
+    if stage == "failed":
+        return "revise_failed" if build.step == "revise" else "retry"
+    return None
+
+
+async def build_now(*, user_id: uuid.UUID, course_id: uuid.UUID) -> BuildView | None:
+    """The build as it stands right now; None once the course is gone."""
+    try:
+        async with AsyncSessionLocal() as db:
+            return await course_builder.get_build(db, user_id=user_id, course_id=course_id)
+    except course_library.CourseLibraryError:
+        return None
 
 
 async def _answers(
@@ -362,29 +382,47 @@ def slot_changes(turn: CourseTurn | None) -> tuple[dict[str, Any] | None, list[s
 # ---------- tools ----------
 
 
+# What a turn says when revise_course started the revision and the model
+# then said nothing, or failed: the turn is written all the same.
+REVISION_STARTED_TEXT = "已经开始按你的意见修改了，大概一分钟，改好我告诉你。"
+
+
 @dataclass
 class TurnState:
     """What a course turn's tools did, read when the turn ends: whether a
-    card went out (ctx), whether a revision started. `kind`: the decision
-    questionnaire the turn should end with (None: none)."""
+    card went out (ctx), whether a revision started."""
 
     ctx: TurnToolContext
     user_id: uuid.UUID
     course_id: uuid.UUID | None
-    kind: DecisionKind | None = None
-    failed_step: str | None = None
+    # The course is handed over and not confirmed: when the turn ends the
+    # build is read again, to see whether a decision questionnaire is due.
+    watching: bool = False
+    # The last run owed its closing turn when this turn started.
     closing_owed: bool = False
     # The user just picked 先不确认 / 先不试了: no questionnaire this turn.
     holding: bool = False
     revision_started: bool = False
 
-    async def card_sent(self) -> None:
-        """A decision questionnaire went out: when the last run owed its
-        closing turn, this turn is it."""
-        if self.closing_owed and self.course_id is not None:
-            self.closing_owed = False
+    @property
+    def acted_text(self) -> str | None:
+        """Set once this turn's tools did something the conversation must
+        show (a revision started): what the turn says when the model says
+        nothing or fails, so that the turn is written."""
+        return REVISION_STARTED_TEXT if self.revision_started else None
+
+    async def close_owed(self) -> None:
+        """This turn sent the decision questionnaire while the last run owed
+        its closing turn: this turn is it."""
+        if self.course_id is not None:
             async with AsyncSessionLocal() as db:
                 await course_builder.close_by_turn(db, user_id=self.user_id, course_id=self.course_id)
+
+    async def card_sent(self) -> None:
+        """The course chat sent the decision questionnaire itself."""
+        if self.closing_owed:
+            self.closing_owed = False
+            await self.close_owed()
 
 
 def turn_tools(
@@ -399,7 +437,8 @@ def turn_tools(
     """Every tool of a course conversation's turn, sharing one card slot,
     and the turn's state. write_course_slots and start_course_generation are
     there only while asking; after the hand-over the slot table is closed
-    and the generic questionnaire is no longer bound."""
+    and the generic questionnaire is no longer bound. On the turn right
+    after the user picked 先不确认 / 先不试了 there is no ask_course_decision."""
     ctx = TurnToolContext()
     state = TurnState(ctx=ctx, user_id=user_id, course_id=turn.course_id)
     linked = None if is_new else conversation_id
@@ -430,15 +469,14 @@ def turn_tools(
         )
         return bindings, state
     bindings = build_global_tools(user_id=user_id, conversation_id=linked, ctx=ctx)
+    state.watching = turn.stage in ("building", "review", "failed")
+    state.holding = turn.decision is not None and turn.decision.choice == "hold"
     kind = turn.decision_kind
-    if kind is None or turn.build is None:
+    if kind is None or turn.build is None or state.holding:
         if outline is not None:
             bindings.append(ToolBinding(spec=tool_spec(READ_COURSE_OUTLINE), handler=outline))
         return bindings, state
-    state.kind = kind
-    state.failed_step = turn.build.step if kind == "retry" else None
     state.closing_owed = turn.build.closing_owed
-    state.holding = turn.decision is not None and turn.decision.choice == "hold"
 
     async def start(words: str) -> str | None:
         code = await _start_revision(
@@ -454,7 +492,7 @@ def turn_tools(
         done=turn.build.revisions_done,
         start=start,
         outline=outline,
-        failed_step=state.failed_step,
+        failed_step=turn.build.step if kind == "retry" else None,
         on_sent=state.card_sent,
     )
     return bindings, state
@@ -861,18 +899,29 @@ def review_tools(
 
 
 async def program_card(state: TurnState, *, step: int, at: int) -> tuple[dict[str, Any], dict[str, Any], str] | None:
-    """A turn at review or failed that ends without a card and without
-    starting a revision gets the decision questionnaire from the program —
-    except right after the user picked 先不确认 / 先不试了. Returns the card,
-    its tool record entry (as if the course chat had sent it, at `step` /
-    `at` of the turn) and its fallback sentence; None when not due."""
-    if state.kind is None or state.ctx.card_emitted or state.revision_started or state.holding:
+    """A turn that ends with the course at review or failed, without a card
+    and without having started a revision, gets the decision questionnaire
+    from the program — except right after the user picked 先不确认 /
+    先不试了. Where the course stands is read again right here, not taken
+    from the turn's start: a run may have ended while the turn was going on,
+    and its closing turn's questionnaire, written before this turn's answer,
+    is closed by it. Returns the card, its tool record entry (as if the
+    course chat had sent it, at `step` / `at` of the turn) and its fallback
+    sentence; None when not due."""
+    if not state.watching or state.course_id is None:
         return None
-    card, response = decision_card(state.kind)
+    if state.ctx.card_emitted or state.revision_started or state.holding:
+        return None
+    build = await build_now(user_id=state.user_id, course_id=state.course_id)
+    kind = decision_kind_of(build)
+    if build is None or kind is None:
+        return None
+    card, response = decision_card(kind)
     state.ctx.card_emitted = True
-    await state.card_sent()
+    if build.closing_owed:
+        await state.close_owed()
     entry = {"tool": ASK_COURSE_DECISION, "args": {}, "result": response, "step": step, "at": at}
-    return card, entry, decision_fallback_text(state.kind, failed_step=state.failed_step)
+    return card, entry, decision_fallback_text(kind, failed_step=build.step if kind == "retry" else None)
 
 
 # ---------- answering a decision questionnaire: the program acts ----------
@@ -900,11 +949,14 @@ def decision_of(call: dict[str, Any] | None) -> DecisionKind | None:
     return kind if kind in course_builder.DECISIONS else None
 
 
-def executed_text(decision: course_builder.Decision, settings: CourseSettings) -> str:
+def executed_text(kind: DecisionKind, decision: course_builder.Decision, settings: CourseSettings) -> str:
+    """What the turn says when the model fails after the program carried
+    out what the user picked. 再试一次 starts the build again, or the
+    revision, by the questionnaire it was picked in."""
     if decision.choice == "confirm":
         return "已经确认，课程排进日程了。" if settings.schedule is not None else "已经确认，课程定下来了。这门课不排期。"
     if decision.choice == "retry":
-        return "已经重新开始生成。"
+        return "已经重新开始修改。" if kind == "revise_failed" else "已经重新开始生成。"
     return "好的，这次不改了，课程还是上一版。"
 
 
@@ -943,7 +995,7 @@ async def take_decision(
     if decision.choice == "confirm":
         info = await course_library.get_course(db, user_id=user_id, course_id=course_id)
         note = confirmed_note(name=(info.name if info is not None else None) or "", settings=settings)
-    return TakenDecision(kind=kind, decision=decision, note=note, fallback_text=executed_text(decision, settings))
+    return TakenDecision(kind=kind, decision=decision, note=note, fallback_text=executed_text(kind, decision, settings))
 
 
 # ---------- the closing turn (run by the build's task) ----------

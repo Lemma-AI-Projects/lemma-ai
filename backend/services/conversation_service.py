@@ -246,12 +246,14 @@ async def add_closing(
     await db.execute(update(AiConversation).where(AiConversation.id == conversation_id).values(updated_at=func.now()))
 
 
-# One statement per case: the user is WAITING on this write (`done` is held
-# back until the pair is durable), and the dev topology talks to a far-away
-# Postgres — so transaction ceremony (BEGIN/.../COMMIT roundtrips) is real
-# user-visible latency. A single data-modifying-CTE statement under
-# autocommit is still fully atomic (one statement = one implicit
-# transaction; FK checks run at end of statement) but costs ONE roundtrip.
+# One statement per case. `done` is not held back for this write: the turn
+# schedules it and sends `done` at once (chat_service.stream_turn). But the
+# conversation's next message waits for it to land (prepare_turn's lookup
+# grace), and the dev topology talks to a far-away Postgres — so transaction
+# ceremony (BEGIN/.../COMMIT roundtrips) is real latency there. A single
+# data-modifying-CTE statement under autocommit is still fully atomic (one
+# statement = one implicit transaction; FK checks run at end of statement)
+# but costs ONE roundtrip.
 _PERSIST_TURN_NEW_CONVERSATION = text(
     """
     WITH conv AS (
