@@ -146,8 +146,8 @@ async def test_the_answer_and_the_open_questionnaire_note_reach_the_turn(monkeyp
     facade = FakeFacade([AIChunk(kind="delta", text="收到。"), AIChunk(kind="done")])
     monkeypatch.setattr(chat_service, "ai_client", facade)
     answer = {"type": "questionnaire_answer", "questionnaireId": "x", "questions": [], "answers": {}}
-    turn = context(user_tool=answer, extra_instructions="还有一份问卷没交。")
+    turn = context(user_tool=answer, extra_instructions="那份问卷已经关闭。")
     [chunk async for chunk in chat_service.stream_turn(turn)]
 
     assert persisted[0]["user_tool_ref"] == answer
-    assert facade.kwargs["extra_instructions"] == "还有一份问卷没交。"
+    assert facade.kwargs["extra_instructions"] == "那份问卷已经关闭。"

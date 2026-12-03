@@ -40,6 +40,8 @@ from services.chat_service import prepare_turn, stream_turn
 FAILURES: list[str] = []
 STARTED = time.monotonic()
 FALLBACK = "请先回答下面几个问题。"
+# A phrase of the note a typed turn gets when it closes the questionnaire.
+CLOSED_NOTE = "他没有交，而是直接打了字"
 
 
 def check(condition: bool, label: str) -> None:
@@ -70,7 +72,7 @@ class Model:
         ai_usage_module._persist = persist  # type: ignore[assignment]
         ai_client_module.resolve = lambda use_case: FunctionModel(stream_function=self._stream)  # type: ignore[assignment]
 
-    def queue(self, *steps: list[Any]) -> int:
+    def queue(self, *steps: list[Any] | BaseException) -> int:
         """Queue steps; returns the request count before them."""
         self.steps.extend(steps)
         return len(self.seen)
@@ -78,6 +80,8 @@ class Model:
     async def _stream(self, messages: list[ModelMessage], info: AgentInfo):  # noqa: ANN202
         self.seen.append((list(messages), info))
         step = self.steps.pop(0)
+        if isinstance(step, BaseException):
+            raise step  # the request fails before any output
         for item in step:
             if isinstance(item, str):
                 yield item
@@ -266,16 +270,19 @@ async def scenario(client: AsyncClient, model: Model, user: CurrentUser, created
     )
     check(status == 422 and body["detail"] == "invalid_questionnaire_answer", f"unknown question id: {status} {body}")
 
-    section("5. typing instead of answering: the model is told a questionnaire is open")
+    section("5. typing instead of answering: the questionnaire closes, and the model is told so once")
+    listed = await messages_of(client, conversation_id)
+    check([m["tool"]["status"] for m in listed if m["tool"] and m["tool"]["type"] == "questionnaire"] == ["answered", "open"], "before typing: the last message is the questionnaire, open")
     model.queue(["好，先回答你这个。"])
     status, _, stream, _ = await post_chat(client, {"conversationId": conversation_id, "messages": [{"role": "user", "content": "等等，先问个别的"}]})
-    check(status == 200 and "他还没有交" in model.last_instructions(), "the instructions say a questionnaire is open")
-    check("要几道题？" not in model.last_instructions(), "its questions are not repeated in the instructions")
+    instructions = model.last_instructions()
+    check(status == 200 and CLOSED_NOTE in instructions and "已经关闭，不能再交了" in instructions, "the instructions say the questionnaire was typed past and is closed")
+    check("随时可以交" not in instructions and "要几道题？" not in instructions, "nothing says it can still be answered; its questions are not repeated")
     replayed = model.replayed()
     check(
-        [r[2].get("now", "")[:3] for r in replayed] == ["用户已", "还没交"]
+        [r[2].get("now", "")[:3] for r in replayed] == ["用户已", "已关闭"]
         and replayed[-1][1]["questions"][0]["title"] == "要几道题？",
-        f"they are in the history: the replayed call, its return saying it is still open ({[r[2].get('now') for r in replayed]})",
+        f"the replayed call keeps its questions; its return counts this turn's message: closed ({[r[2].get('now') for r in replayed]})",
     )
     shape = model.shape()
     check(
@@ -283,24 +290,45 @@ async def scenario(client: AsyncClient, model: Model, user: CurrentUser, created
         "the silent turn is replayed without the fallback sentence",
     )
     listed = await messages_of(client, conversation_id)
-    check([m["tool"]["status"] for m in listed if m["tool"] and m["tool"]["type"] == "questionnaire"] == ["answered", "open"], "it stays open")
-
-    section("6. a new questionnaire supersedes the open one")
-    model.queue(["换个问法。", ask("每次练多久？")])
-    status, _, stream, _ = await post_chat(client, {"conversationId": conversation_id, "messages": [{"role": "user", "content": "换几个问题吧"}]})
-    third = tool_of(stream)
-    listed = await messages_of(client, conversation_id)
-    statuses = [m["tool"]["status"] for m in listed if m["tool"] and m["tool"]["type"] == "questionnaire"]
-    check(statuses == ["answered", "superseded", "open"], f"statuses: {statuses}")
+    check([m["tool"]["status"] for m in listed if m["tool"] and m["tool"]["type"] == "questionnaire"] == ["answered", "closed"], "GET messages: it is closed")
     status, _, _, body = await post_chat(
         client, {"conversationId": conversation_id, "questionnaireAnswer": {"questionnaireId": second["questionnaireId"], "answers": {"q1": ["选项甲"]}}}
     )
-    check(status == 409 and body["detail"] == "questionnaire_closed", f"answering the superseded one: {status} {body}")
-    check(third["questionnaireId"] != second["questionnaireId"], "the new one has its own id")
+    check(status == 409 and body["detail"] == "questionnaire_closed", f"answering it after typing: {status} {body}")
     model.queue(["好的。"])
-    await post_chat(client, {"conversationId": conversation_id, "messages": [{"role": "user", "content": "先不答"}]})
+    await post_chat(client, {"conversationId": conversation_id, "messages": [{"role": "user", "content": "还有一个问题"}]})
+    check(CLOSED_NOTE not in model.last_instructions(), "the turn after: no note any more")
+    check([r[2].get("now", "")[:3] for r in model.replayed()] == ["用户已", "已关闭"], "the state is in the replayed return only")
+
+    section("6. a new questionnaire after typing: answered, closed, open")
+    model.queue(["换个问法。", ask("每次练多久？")])
+    status, _, stream, _ = await post_chat(client, {"conversationId": conversation_id, "messages": [{"role": "user", "content": "换几个问题吧"}]})
+    third = tool_of(stream)
+    check(CLOSED_NOTE not in model.last_instructions(), "no note: the last message was not a questionnaire")
+    listed = await messages_of(client, conversation_id)
+    statuses = [m["tool"]["status"] for m in listed if m["tool"] and m["tool"]["type"] == "questionnaire"]
+    check(statuses == ["answered", "closed", "open"], f"statuses: {statuses}")
+    status, _, _, body = await post_chat(
+        client, {"conversationId": conversation_id, "questionnaireAnswer": {"questionnaireId": second["questionnaireId"], "answers": {"q1": ["选项甲"]}}}
+    )
+    check(status == 409 and body["detail"] == "questionnaire_closed", f"answering the closed one: {status} {body}")
+    check(third["questionnaireId"] != second["questionnaireId"], "the new one has its own id")
+
+    section("6b. a typed turn that fails before its first character closes nothing")
+    model.queue(RuntimeError("scripted failure before any output"))
+    status, _, stream, _ = await post_chat(client, {"conversationId": conversation_id, "messages": [{"role": "user", "content": "先不答"}]})
+    check(status == 200 and events(stream) == ["error"], f"the turn ends with an error and nothing else ({events(stream)})")
+    check(CLOSED_NOTE in model.last_instructions(), "that turn was told the questionnaire closes")
+    listed = await messages_of(client, conversation_id)
+    statuses = [m["tool"]["status"] for m in listed if m["tool"] and m["tool"]["type"] == "questionnaire"]
+    check(statuses == ["answered", "closed", "open"] and listed[-1]["tool"]["questionnaireId"] == third["questionnaireId"], f"nothing was written: it is still the last message, open ({statuses})")
+    model.queue(["收到。"])
+    status, _, stream, body = await post_chat(
+        client, {"conversationId": conversation_id, "questionnaireAnswer": {"questionnaireId": third["questionnaireId"], "answers": {"q1": ["选项甲"]}}}
+    )
+    check(status == 200 and events(stream)[-1] == "done", f"and it can be answered: {status} {body or ''}")
     states = [r[2].get("now", "")[:3] for r in model.replayed()]
-    check(states == ["用户已", "已作废", "还没交"], f"the three states in the replayed returns: answered, replaced, open ({states})")
+    check(states == ["用户已", "已关闭", "用户已"], f"the replayed returns: answered, closed, answered ({states})")
 
     section("7. a stop right after the card still keeps the turn")
     model.queue([ask("还想加点什么？")])
@@ -327,6 +355,7 @@ async def scenario(client: AsyncClient, model: Model, user: CurrentUser, created
     model.queue(["好的。"])
     await post_chat(client, {"conversationId": conversation_id, "messages": [{"role": "user", "content": "继续"}]})
     check(model.replayed()[-1][1]["questions"][0]["title"] == "还想加点什么？", "the stopped turn's call is replayed on the next turn")
+    check(CLOSED_NOTE in model.last_instructions() and model.replayed()[-1][2]["now"].startswith("已关闭"), "typed past it: told once, replayed as closed")
 
     section("8. the switch off: ordinary chat has no questionnaire tool")
     settings.chat_questionnaire_enabled = False

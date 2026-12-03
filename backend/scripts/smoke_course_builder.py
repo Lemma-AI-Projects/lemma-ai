@@ -94,7 +94,7 @@ SCENARIO = [""]
 DOUBLE_DELIVERY = "the same run delivered twice at once"
 STARTED = time.monotonic()
 SECTIONS = {"done": 0, "total": 0}
-FAKE_SECTIONS = 25
+FAKE_SECTIONS = 26
 
 
 def elapsed() -> str:
@@ -773,6 +773,44 @@ async def slot_edits(client: AsyncClient, fake: FakeAI, user_id: uuid.UUID, crea
     check(slots["起点"][0] not in [question for question, _ in pairs], "the question whose answer was replaced is not handed over")
 
 
+async def typed_past(client: AsyncClient, fake: FakeAI, user_id: uuid.UUID, created: list[uuid.UUID], conversations: list[uuid.UUID]) -> None:
+    section("the user types instead of answering: that questionnaire closes; what he said is filled in, the rest asked again")
+    chat = Chat(client, conversations)
+    fake.say([write(s.stated("lin"))], ["问几件事。", round1("lin")])
+    _, stream, _ = await chat.type(LIN_WORDS, courseBuild={"volume": "medium"})
+    old = card_of(stream)
+    assert chat.id is not None
+    style = "多举生活里的例子"
+    rest = s.questionnaire("lin", "② 第一轮")[:2]  # 深度, 起点: still empty
+    since = fake.say(
+        [write({"slots": [{"slot": "讲解风格", "answer": style}]})],
+        ["记下了。还有两件事，再问一下。", ask(*rest)],
+    )
+    status, stream, _ = await chat.type(f"我喜欢老师{style}")
+    new = card_of(stream)
+    check(status == 200 and new.get("type") == "questionnaire" and len(new["questions"]) == 2, "the typed turn: a slot written, a new questionnaire with the two empty items")
+    check("他没有交，而是直接打了字" in fake.instructions(since), "the typed turn was told the questionnaire closed")
+    old_return = next(r[2] for r in fake.replayed(since) if r[0] == "ask_questionnaire")
+    check(old_return["now"].startswith("已关闭"), "its replayed return: closed")
+    listed = (await client.get(f"/api/v1/conversations/{chat.id}/messages")).json()
+    check([m["tool"]["status"] for m in listed if m["tool"] and m["tool"]["type"] == "questionnaire"] == ["closed", "open"], "GET messages: the old one closed, the new one open")
+    status, _, body = await chat.answer(old, s.answers("lin", "② 第一轮"))
+    check((status, (body or {}).get("detail")) == (409, "questionnaire_closed"), f"answering the closed one: 409 ({status})")
+    by_ref = {"slots": [{"slot": "深度", "from_question": "1.1"}, {"slot": "起点", "from_question": "1.2"}]}
+    since = fake.say([write(by_ref)], [START], ["开始生成了。"])
+    status, stream, _ = await chat.answer(new, s.answers("lin", "② 第一轮")[:2])
+    check("  1.1 学到什么程度算够？ → 会做课本上的常规题" in fake.instructions(since), "the closed one takes no 题号: the new one is 1.x")
+    check([r.get("status") for r in fake.tool_returns(since)] == ["ok", "started"], "filled by 题号, then started")
+    course_id = uuid.UUID(card_of(stream)["courseId"])
+    created.append(course_id)
+    LAUNCH.queued.clear()
+    slots = by_slot("lin")
+    expected = [slots["主题"], slots["范围"], slots["目的"], slots["深度"], slots["起点"], ("讲解风格", style), ("学习期限", "开学前")]
+    pairs = await pairs_of(user_id, course_id)
+    check(pairs == expected, f"handed over: what he typed, the new questionnaire's answers, nothing of the closed one ({pairs})")
+    check(slots["讲解风格"][0] not in [question for question, _ in pairs], "the closed questionnaire's third question is not handed over")
+
+
 async def late_writes(client: AsyncClient, fake: FakeAI, user_id: uuid.UUID, created: list[uuid.UUID], conversations: list[uuid.UUID]) -> None:
     section("turns that started from the same table: each one's slots stay, and the hand-over reads the row again")
     chat = Chat(client, conversations)
@@ -1006,6 +1044,7 @@ async def fake_smoke(client: AsyncClient, user_id: uuid.UUID, created: list[uuid
     course_b = await first_turn_and_stop(client, fake, user_id, created, conversations)
     course_c = await long_conversation(client, fake, user_id, created, conversations)
     await slot_edits(client, fake, user_id, created, conversations)
+    await typed_past(client, fake, user_id, created, conversations)
     await late_writes(client, fake, user_id, created, conversations)
     await failures(client, fake, user_id, created, course_b, course_c)
     await double_delivery(client, fake, user_id, created, conversations)

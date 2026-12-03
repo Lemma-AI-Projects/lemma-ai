@@ -53,7 +53,9 @@ class ConversationMessageOut(BaseModel):
     # {"type": "desmos_graph", "graphId": "..."}); lets reload re-render the
     # card in place. Sourced from the ai_messages.tool_json column. A
     # questionnaire card ({"type": "questionnaire", ...}) also carries its
-    # derived "status" (open | answered | superseded); the user message that
+    # derived "status" (open | answered | closed: open only while it is the
+    # conversation's last message; closed once the user typed instead of
+    # answering, after which it can't be answered); the user message that
     # answered it carries {"type": "questionnaire_answer", "questionnaireId",
     # "questions", "answers"}.
     tool: dict[str, Any] | None = Field(default=None, validation_alias="tool_json")

@@ -18,8 +18,8 @@ most, and for an assistant message with a record, the turn as it happened —
 its calls and returns replayed in place (ai/conversion). Two things are
 decided at that moment, not stored:
 - arguments too long to carry are replaced by a note;
-- a questionnaire's return says what became of it since: answered, still
-  open, or replaced by a later one.
+- a questionnaire's return says what became of it since: answered, or
+  closed (the user typed instead).
 
 The framework's serialized turn (raw_parts_json) is never the source: an
 interrupted turn has none, and it carries whole skill texts and thinking.
@@ -91,10 +91,11 @@ def log_of(calls: Sequence[dict[str, Any]], *, silent: bool) -> dict[str, Any] |
 
 # ---------- reading ----------
 
+# A replayed questionnaire is never open: the message this turn sends comes
+# after it.
 _QUESTIONNAIRE_NOW = {
     "answered": "tool_record_questionnaire_answered",
-    "open": "tool_record_questionnaire_open",
-    "superseded": "tool_record_questionnaire_superseded",
+    "closed": "tool_record_questionnaire_closed",
 }
 
 
@@ -113,9 +114,9 @@ def _past(call: dict[str, Any], status: dict[str, str]) -> PastToolCall:
         args = {"note": render_template("tool_record_args_dropped")}
     result = dict(call.get("result") or {})
     if call.get("tool") == ASK_QUESTIONNAIRE and "questionnaireId" in result:
-        now = status.get(result.pop("questionnaireId"))
-        if now is not None:
-            result["now"] = render_template(_QUESTIONNAIRE_NOW[now])
+        template = _QUESTIONNAIRE_NOW.get(status.get(result.pop("questionnaireId"), ""))
+        if template is not None:
+            result["now"] = render_template(template)
     return PastToolCall(
         tool=call["tool"], args=args, result=result, step=call.get("step", 1), at=call.get("at", 0)
     )
@@ -124,9 +125,10 @@ def _past(call: dict[str, Any], status: dict[str, str]) -> PastToolCall:
 def history(
     rows: Sequence[StoredMessage], *, user_tool: dict[str, Any] | None = None
 ) -> list[ChatMessage]:
-    """Stored messages, oldest first, as the model's history. `user_tool` is
-    the tool_json of the user message this turn is about to send (not stored
-    yet): a questionnaire it answers counts as answered."""
+    """Stored messages, oldest first, as the model's history. The user
+    message this turn is about to send (not stored yet) counts as coming
+    after all of them; `user_tool` is its tool_json. A questionnaire it
+    answers counts as answered; any other questionnaire it follows, closed."""
     status = _questionnaire_status([*(row.tool_json for row in rows), user_tool])
     out = []
     for row in rows:

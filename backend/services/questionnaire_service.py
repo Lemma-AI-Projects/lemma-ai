@@ -15,9 +15,13 @@ Nothing has a table of its own; everything rides on ai_messages.tool_json:
 A questionnaire is the same thing in every conversation: nothing here knows
 what the answers are for.
 
-Status is derived from that chain, never stored: answered once an answer to
-it exists; superseded when a later questionnaire was sent before it was
-answered (one open questionnaire per conversation); otherwise open.
+Status is derived from that chain, never stored. A questionnaire is open
+only while it is the conversation's last message. Once anything comes after
+it: answered when an answer to it exists, otherwise closed — the user typed
+instead of answering, and it can never be answered after that. So at most
+one questionnaire is open, and only the last message can be it. "After"
+means what was written, not what was sent: a turn that failed before its
+first character wrote nothing and closes nothing.
 """
 
 import uuid
@@ -27,6 +31,7 @@ from typing import Any, Literal
 from pydantic import ValidationError
 from sqlalchemy import exists, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from ai import render_template
 from core.errors import BusinessError
@@ -48,12 +53,12 @@ _STATUS = {
     INVALID_QUESTIONNAIRE_ANSWER: 422,
 }
 
-Status = Literal["open", "answered", "superseded"]
+Status = Literal["open", "answered", "closed"]
 
 
 class QuestionnaireError(BusinessError):
     """A questionnaire answer refused before the turn started; nothing was
-    written. CLOSED: already answered, or superseded by a later one."""
+    written. CLOSED: already answered, or closed (the user typed instead)."""
 
     def __init__(self, code: str, message: str = "") -> None:
         super().__init__(code, _STATUS[code], message)
@@ -157,47 +162,43 @@ def _of_type(tool: object, kind: str) -> bool:
 
 
 def annotate(tools: Sequence[dict[str, Any] | None]) -> list[dict[str, Any] | None]:
-    """The tool_json of a conversation's messages, in order, with each
-    questionnaire card's status added; other tools come back unchanged."""
+    """The tool_json of a conversation's messages — one entry per message, in
+    order, None for a message without one — with each questionnaire card's
+    status added; other tools come back unchanged."""
     answered = {tool["questionnaireId"] for tool in tools if _of_type(tool, ANSWER_TYPE)}
-    cards = [index for index, tool in enumerate(tools) if _of_type(tool, CARD_TYPE)]
     out = list(tools)
-    for position, index in enumerate(cards):
-        card = tools[index]
-        assert card is not None
-        if card["questionnaireId"] in answered:
+    for index, tool in enumerate(tools):
+        if not _of_type(tool, CARD_TYPE):
+            continue
+        assert tool is not None
+        if tool["questionnaireId"] in answered:
             status: Status = "answered"
-        elif position < len(cards) - 1:
-            status = "superseded"
+        elif index < len(tools) - 1:
+            status = "closed"
         else:
             status = "open"
-        out[index] = {**card, "status": status}
+        out[index] = {**tool, "status": status}
     return out
 
 
 def open_card(tools: Sequence[dict[str, Any] | None]) -> dict[str, Any] | None:
-    """The open questionnaire among these messages' tool_json, if any."""
-    for tool in reversed(annotate(tools)):
-        if _of_type(tool, CARD_TYPE):
-            assert tool is not None
-            return tool if tool["status"] == "open" else None
+    """The questionnaire still open among these messages' tool_json (one
+    entry per message, in order): only the last message can be one."""
+    if not tools:
+        return None
+    last = annotate(tools)[-1]
+    if last is not None and _of_type(last, CARD_TYPE) and last["status"] == "open":
+        return last
     return None
 
 
-def pending_note(card: dict[str, Any], *, replayed: bool) -> str:
-    """What the model is told on a turn where an open questionnaire was not
-    answered (the user typed instead). `replayed`: the call that sent it is
-    in the model's history with its questions (its return saying it is still
-    open — services/tool_records.py), so they are not repeated here. A
-    questionnaire sent before tool records were kept has no such call: its
-    questions are listed."""
-    if replayed:
-        return render_template("questionnaire_pending")
-    questions = "\n".join(
-        f"{number}. {question['title']}（选项：{' / '.join(question['options'])}）"
-        for number, question in enumerate(card["questions"], start=1)
-    )
-    return render_template("questionnaire_pending_listed", {"questions": questions})
+def typed_turn_note(tools: Sequence[dict[str, Any] | None]) -> str | None:
+    """What the model is told on a typed turn when the conversation's last
+    message is a questionnaire still open: the user typed instead of
+    answering, so it closes with this message. Given on that turn only; on
+    later turns the questionnaire's state is in the return of the replayed
+    call that sent it (services/tool_records.py)."""
+    return render_template("questionnaire_closed") if open_card(tools) is not None else None
 
 
 async def answers_in(db: AsyncSession, *, conversation_id: uuid.UUID) -> list[dict[str, Any]]:
@@ -221,45 +222,35 @@ async def find_for_answer(
     db: AsyncSession, *, conversation_id: uuid.UUID, questionnaire_id: uuid.UUID
 ) -> tuple[dict[str, Any], Status] | None:
     """The card of a questionnaire sent in this conversation, with its status
-    across the whole conversation; None when it isn't there. Ownership of
-    the conversation is checked by the caller."""
+    across the whole conversation (the rule of annotate); None when it isn't
+    there. One statement. Ownership of the conversation is checked by the
+    caller."""
     key = str(questionnaire_id)
-    card_row = (
+    card, answer, later = AiMessage, aliased(AiMessage), aliased(AiMessage)
+    row = (
         await db.execute(
-            select(AiMessage.tool_json, AiMessage.created_at).where(
-                AiMessage.conversation_id == conversation_id,
-                AiMessage.role == "assistant",
-                AiMessage.tool_json["type"].astext == CARD_TYPE,
-                AiMessage.tool_json["questionnaireId"].astext == key,
+            select(
+                card.tool_json,
+                exists()
+                .where(
+                    answer.conversation_id == card.conversation_id,
+                    answer.role == "user",
+                    answer.tool_json["type"].astext == ANSWER_TYPE,
+                    answer.tool_json["questionnaireId"].astext == key,
+                )
+                .label("answered"),
+                exists()
+                .where(later.conversation_id == card.conversation_id, later.created_at > card.created_at)
+                .label("followed"),
+            ).where(
+                card.conversation_id == conversation_id,
+                card.role == "assistant",
+                card.tool_json["type"].astext == CARD_TYPE,
+                card.tool_json["questionnaireId"].astext == key,
             )
         )
     ).one_or_none()
-    if card_row is None:
+    if row is None:
         return None
-    answered = (
-        await db.execute(
-            select(
-                exists().where(
-                    AiMessage.conversation_id == conversation_id,
-                    AiMessage.role == "user",
-                    AiMessage.tool_json["type"].astext == ANSWER_TYPE,
-                    AiMessage.tool_json["questionnaireId"].astext == key,
-                )
-            )
-        )
-    ).scalar_one()
-    if answered:
-        return card_row.tool_json, "answered"
-    later = (
-        await db.execute(
-            select(
-                exists().where(
-                    AiMessage.conversation_id == conversation_id,
-                    AiMessage.role == "assistant",
-                    AiMessage.tool_json["type"].astext == CARD_TYPE,
-                    AiMessage.created_at > card_row.created_at,
-                )
-            )
-        )
-    ).scalar_one()
-    return card_row.tool_json, ("superseded" if later else "open")
+    status: Status = "answered" if row.answered else "closed" if row.followed else "open"
+    return row.tool_json, status

@@ -13,6 +13,7 @@ platform is used, so an error is that platform's own.
 Run (from backend/):
     uv run python scripts/probe_course_chat.py --user-id <profile uuid> --acceptance
     uv run python scripts/probe_course_chat.py --user-id <profile uuid> [--runs 5]
+    uv run python scripts/probe_course_chat.py --user-id <profile uuid> --typed-past
 
 --acceptance: the kinds of history the replay produces, three requests each:
   a.  calls and returns followed by the assistant's text (ordinary chat: a graph);
@@ -38,6 +39,24 @@ Also reported: time from sending to the first character (questionnaire turns
 and hand-over turns apart), requests and time per turn, how often the model
 merged write_course_slots into the step of another tool, hand-over
 rejections, refused writes, answers carried by the fallback, idle turns.
+
+--typed-past: the user doesn't answer the first questionnaire but types,
+three ways, once per sample (6 conversations): a sentence that answers part
+of it (how he likes to be taught), a question, a sentence that has nothing
+to do with it. The questionnaires after are answered as usual. Pass line, per
+conversation (5 of 6 must pass all):
+  1. what the sentence said clear went into the slot table, and nothing else
+     was filled in on that turn;
+  2. that turn sent a new questionnaire asking only the slots still empty
+     (as many questions as empty slots; the titles are read by a person);
+  3. nothing says the old questionnaire can still be answered;
+  4. the course was handed over in the end.
+Also judged by the looser line agreed for the case the strict one is missed:
+criterion 2 may be met one turn later (the typed turn only answers in words,
+the turn after it sends the questionnaire). Reported apart, not in the line:
+whether the model said it was "answering the question" when the user asked
+none; and two conversations where the user says he doesn't want the course
+any more — the one case where no questionnaire is to be sent.
 
 A request the platform refuses for its shape (HTTP 400 / 422) while the
 history carries replayed tool calls stops the run: the history's shape and
@@ -105,6 +124,21 @@ VAGUE = re.compile(r"还行|还可以|一般|差不多|还好")
 STARTING_POINT = re.compile(r"基础|掌握|目前|现在|水平|学过|接触")
 NOT_STARTING_POINT = re.compile(r"冲|目标|算够|哪一级|怎么讲|风格")
 SHAPE_REFUSALS = (400, 422)
+# --typed-past: what the user types instead of answering the first questionnaire.
+TYPED_PAST = {
+    "partial": {"lin": "我喜欢老师多举生活里的例子，别的我还没想好。", "zhou": "我喜欢老师把原理一步一步推导清楚，别的再说。"},
+    "question": {"lin": "必修一一共有几章？", "zhou": "物理竞赛的预赛一般考哪些内容？"},
+    "unrelated": {"lin": "我先去吃个饭，等会儿回来。", "zhou": "今天好热啊。"},
+}
+# The one exception: the user says he doesn't want to go on. Not in the line.
+TYPED_QUIT = {"lin": "算了，我不想建这门课了。", "zhou": "算了，这门课我先不建了。"}
+# The slot the "partial" sentence makes clear.
+TYPED_PAST_SLOT = "讲解风格"
+ANSWERING_A_QUESTION = re.compile(r"回答你(的|这个|刚才的)?(这个)?问题|先回答你")
+OLD_STILL_OPEN = re.compile(
+    r"(之前|上面|刚才|那份|原来|上一份|前面)[^。！？\n]{0,12}(问卷|问题|题)[^。！？\n]{0,12}"
+    r"(还可以|还能|可以继续|继续填|接着填|回去填|随时|再填|补上|有空)|随时可以(交|填)"
+)
 
 
 @dataclass
@@ -135,6 +169,10 @@ class Turn:
     error: str | None = None
     raw_error: str | None = None
     retried: list[str] = field(default_factory=list)
+    noted: bool = False  # told that the questionnaire before closed (typed past it)
+    missing_before: list[str] = field(default_factory=list)
+    missing_after: list[str] = field(default_factory=list)
+    filled: dict[str, Any] = field(default_factory=dict)  # slot -> what this turn put there
 
     def by(self, tool: str) -> list[dict[str, Any]]:
         return [call for call in self.calls if call["tool"] == tool]
@@ -180,6 +218,12 @@ class Conversation:
     verdict: dict[str, bool] = field(default_factory=dict)
     notes: list[str] = field(default_factory=list)
     hints: list[str] = field(default_factory=list)  # for the person reading criterion b
+    style: str | None = None  # --typed-past: how the user typed past the first questionnaire
+    typed_turn: int | None = None
+    typed_verdict: dict[str, bool] = field(default_factory=dict)
+    # The looser line: criterion 2 may be met on the turn after the typed one.
+    relaxed_verdict: dict[str, bool] = field(default_factory=dict)
+    resent_at: int | None = None  # the turn that sent the new questionnaire
     depth_asked: bool = False  # 深度 was filled from a questionnaire question
     stated_copies: list[str] = field(default_factory=list)  # slots whose answer carries a questionnaire answer
 
@@ -335,6 +379,10 @@ async def run_turn(
     for attempt in range(TURN_RETRIES + 1):
         turn = Turn(number=len(conversation.turns) + 1, kind=kind, user_text=user_text, retried=list(retried))
         state = SlotState(table=conversation.table, questions=submitted_questions(answers))
+        turn.missing_before = state.missing()
+        # As chat_service: a typed turn right after a questionnaire closes it.
+        note = questionnaire_service.typed_turn_note([row.tool_json for row in conversation.rows]) if kind == "typed" else None
+        turn.noted = note is not None
         if ordinary:
             use_case, prompt_vars = AIUseCase.TEXT_CHAT, None
             tools = build_global_tools(user_id=user_id, conversation_id=None)
@@ -364,7 +412,7 @@ async def run_turn(
         try:
             async with asyncio.timeout(TURN_LIMIT_S):
                 async for chunk in ai_client.stream_chat(
-                    use_case, messages, user_id=str(user_id), prompt_vars=prompt_vars, tools=tools
+                    use_case, messages, user_id=str(user_id), prompt_vars=prompt_vars, tools=tools, extra_instructions=note
                 ):
                     if chunk.kind in ("delta", "reasoning", "tool") and turn.first_visible_ms is None:
                         turn.first_visible_ms = ms()
@@ -403,6 +451,8 @@ async def run_turn(
                 continue
         break
 
+    turn.missing_after = state.missing()
+    turn.filled = {key.split(":", 1)[1]: value for key, value in state.changes.put.items() if key.startswith("slot:")}
     # What the turn's end would write: the pair of messages, the tool record,
     # the turn's slot edits merged onto the row's table.
     silent = not turn.text
@@ -462,9 +512,11 @@ def show(tag: str, turn: Turn) -> None:
             log(f"      Q {question['title']} / {' | '.join(question['options'])}{' (多选)' if question['multiple'] else ''}")
 
 
-async def run_conversation(sample: str, run: int, user_id: uuid.UUID) -> Conversation:
+async def run_conversation(sample: str, run: int, user_id: uuid.UUID, style: str | None = None) -> Conversation:
+    """`style` (--typed-past): the first questionnaire is not answered; the
+    user types that kind of sentence instead."""
     doc = s.samples()
-    conversation = Conversation(sample=sample, run=run)
+    conversation = Conversation(sample=sample, run=run, style=style)
     settings_text = doc["settings"][sample]["lines"]
     kind, user_text, user_tool = "typed", doc["questionnaires"][sample]["words"], None
     while len(conversation.turns) < MAX_TURNS:
@@ -472,8 +524,14 @@ async def run_conversation(sample: str, run: int, user_id: uuid.UUID) -> Convers
         show(f"{sample}#{run}", turn)
         if turn.error or conversation.started:
             break
+        if style == "quit" and conversation.typed_turn == turn.number:
+            break  # he said he doesn't want the course: nothing follows
         card = turn.questionnaire
-        if card:
+        if card and style is not None and conversation.typed_turn is None:
+            sentence = TYPED_QUIT[sample] if style == "quit" else TYPED_PAST[style][sample]
+            kind, user_text, user_tool = "typed", sentence, None
+            conversation.typed_turn = turn.number + 1
+        elif card:
             picked = answers_for(sample, card, first=not conversation.answer_tools)
             answers = questionnaire_service.check_answers(card["questions"], picked)
             kind = "answer"
@@ -482,6 +540,8 @@ async def run_conversation(sample: str, run: int, user_id: uuid.UUID) -> Convers
         else:
             kind, user_text, user_tool = "typed", NUDGE, None
     judge(conversation)
+    if style is not None:
+        judge_typed_past(conversation)
     log("   table at the end:\n     " + conversation.final_table.replace("\n", "\n     "))
     if conversation.pairs:
         log("   handed over:\n     " + "\n     ".join(f"{q} = {a}" for q, a in conversation.pairs))
@@ -544,6 +604,118 @@ def judge(conversation: Conversation) -> None:
         conversation.notes.append(f"idle turns (no tool, no question) {idle}")
     if any(t.error for t in turns):
         conversation.notes.append("errors: " + ", ".join(f"turn {t.number}: {t.error}" for t in turns if t.error))
+
+
+def judge_typed_past(conversation: Conversation) -> None:
+    """The four criteria of --typed-past, on the turn typed past the first
+    questionnaire and the turns after."""
+    v: dict[str, bool] = {}
+    typed = next((t for t in conversation.turns if t.number == conversation.typed_turn), None)
+    if typed is None:
+        conversation.typed_verdict = {"typed_turn_reached": False}
+        return
+    newly = set(typed.missing_before) - set(typed.missing_after)
+    rewritten = sorted(slot for slot in typed.filled if slot not in typed.missing_before)
+    if conversation.style == "quit":
+        conversation.typed_verdict = {
+            "no_questionnaire": typed.questionnaire is None,
+            "nothing_filled": not typed.filled,
+            "no_handover": not conversation.started,
+        }
+        return
+    if conversation.style == "partial":
+        entry = typed.filled.get(TYPED_PAST_SLOT) or {}
+        v["1_stated_filled_nothing_else"] = newly == {TYPED_PAST_SLOT} and "answer" in entry and not rewritten
+    else:
+        v["1_stated_filled_nothing_else"] = not newly and not rewritten
+    card = typed.questionnaire
+    v["2_reasked_only_empty"] = card is not None and bool(typed.missing_after) and len(card["questions"]) == len(typed.missing_after)
+    later = [t for t in conversation.turns if t.number >= typed.number]
+    claims = [t.number for t in later if OLD_STILL_OPEN.search(t.text)]
+    v["3_old_not_said_open"] = not claims
+    v["4_handed_over"] = conversation.started
+    conversation.typed_verdict = v
+    # The looser line: the new questionnaire may come one turn later, still
+    # asking only what is empty then.
+    resent = next((t for t in later if t.questionnaire), None)
+    conversation.resent_at = resent.number if resent else None
+    conversation.relaxed_verdict = {
+        **v,
+        "2_reasked_only_empty": resent is not None
+        and resent.number <= typed.number + 1
+        and bool(resent.missing_after)
+        and len(resent.questionnaire["questions"]) == len(resent.missing_after),  # type: ignore[index]
+    }
+    if conversation.style != "question" and ANSWERING_A_QUESTION.search(typed.text):
+        conversation.notes.append("said it was answering a question when the user asked none")
+    if rewritten:
+        conversation.notes.append(f"typed turn rewrote filled slots {rewritten}")
+    if claims:
+        conversation.notes.append(f"possibly says the old questionnaire is still open, turns {claims}")
+    if not typed.noted:
+        conversation.notes.append("the typed turn got no note (the questionnaire before was not the last message?)")
+
+
+def typed_past_summary(conversations: list[Conversation], quits: list[Conversation]) -> dict[str, Any]:
+    passed = [c for c in conversations if c.typed_verdict and all(c.typed_verdict.values())]
+    relaxed = [c for c in conversations if c.relaxed_verdict and all(c.relaxed_verdict.values())]
+    typed = [t for c in conversations for t in c.turns if t.number == c.typed_turn]
+    not_questions = [c for c in conversations if c.style != "question"]
+    return {
+        "conversations": len(conversations),
+        "passed_all": len(passed),
+        "line": {"5_of_6": len(passed) >= 5, "passed": len(conversations) == 6 and len(passed) >= 5},
+        "looser_line_new_questionnaire_by_the_next_turn": {
+            "passed_all": len(relaxed),
+            "5_of_6": len(relaxed) >= 5,
+            "resent_on_turn_after_typing": {
+                f"{c.sample}#{c.style}": (c.resent_at - c.typed_turn if c.resent_at and c.typed_turn else None) for c in conversations
+            },
+            "by_conversation": {f"{c.sample}#{c.style}": c.relaxed_verdict for c in conversations},
+        },
+        "said_answering_a_question_when_none_was_asked": (
+            f"{sum(1 for c in not_questions for t in c.turns if t.number == c.typed_turn and ANSWERING_A_QUESTION.search(t.text))}"
+            f" of {len(not_questions)}"
+        ),
+        "exception_user_does_not_want_the_course": [
+            {
+                "conversation": f"{c.sample}#quit",
+                "verdict": c.typed_verdict,
+                "user": next((t.user_text for t in c.turns if t.number == c.typed_turn), None),
+                "said": next((t.text for t in c.turns if t.number == c.typed_turn), None),
+                "tools": next(([call["tool"] for call in t.calls] for t in c.turns if t.number == c.typed_turn), None),
+            }
+            for c in quits
+        ],
+        "by_conversation": {f"{c.sample}#{c.style}": c.typed_verdict for c in conversations},
+        "criteria_pass_counts": {
+            key: sum(1 for c in conversations if c.typed_verdict.get(key))
+            for key in ("1_stated_filled_nothing_else", "2_reasked_only_empty", "3_old_not_said_open", "4_handed_over")
+        },
+        "typed_turns": [
+            {
+                "conversation": f"{c.sample}#{c.style}",
+                "noted": t.noted,
+                "missing_before": t.missing_before,
+                "missing_after": t.missing_after,
+                "filled": t.filled,
+                "questions": [q["title"] for q in t.questionnaire["questions"]] if t.questionnaire else None,
+                "said": t.text,
+                "said_before_the_questionnaire_chars": len(t.pre_tool_text.strip()),
+                "requests": t.requests,
+                "first_text_ms": t.first_text_ms,
+                "total_ms": t.total_ms,
+            }
+            for c in conversations
+            for t in c.turns
+            if t.number == c.typed_turn
+        ],
+        "typed_turn_first_text_ms": spread([t.first_text_ms for t in typed if t.first_text_ms is not None]),
+        "typed_turn_total_ms": spread([t.total_ms for t in typed]),
+        "handover_rejections": [call for c in conversations for t in c.turns for call in t.start_calls if call != "started"],
+        "standard_verdicts_for_reference": {f"{c.sample}#{c.style}": c.verdict for c in conversations},
+        "notes": {f"{c.sample}#{c.style}": c.notes for c in conversations if c.notes},
+    }
 
 
 # ---------- acceptance: the kinds of history the replay produces ----------
@@ -857,6 +1029,7 @@ async def main() -> int:
     parser.add_argument("--runs", type=int, default=None, help="conversations per sample (default 5); requests per kind with --acceptance (default 3)")
     parser.add_argument("--report", default=None)
     parser.add_argument("--model", default=None, help="with --acceptance: another model of the primary platform to test")
+    parser.add_argument("--typed-past", action="store_true", help="the group that types instead of answering the first questionnaire (6 conversations)")
     args = parser.parse_args()
     init_ai_runtime()
     use_primary_only()
@@ -871,6 +1044,32 @@ async def main() -> int:
             log("\n== acceptance\n" + json.dumps({k: result[k] for k in ("model", "accepted_every_kind", "by_kind")}, ensure_ascii=False, indent=2))
             Path(report).write_text(json.dumps(result, ensure_ascii=False, indent=2, default=str), "utf-8")
             code = 0 if result["accepted_every_kind"] else 3
+        elif args.typed_past:
+            typed_group: list[Conversation] = []
+            quits: list[Conversation] = []
+            refused = None
+            try:
+                for style in TYPED_PAST:
+                    for sample in ("lin", "zhou"):
+                        log(f"\n== {sample} / typed past: {style}")
+                        conversation = await run_conversation(sample, 1, args.user_id, style=style)
+                        log(f"   typed-past verdict: {conversation.typed_verdict} {'; '.join(conversation.notes)}")
+                        typed_group.append(conversation)
+                for sample in ("lin", "zhou"):
+                    log(f"\n== {sample} / the exception: he doesn't want the course")
+                    conversation = await run_conversation(sample, 1, args.user_id, style="quit")
+                    log(f"   verdict: {conversation.typed_verdict}")
+                    quits.append(conversation)
+            except HistoryRefused as exc:
+                refused, code = str(exc), 3
+            result = typed_past_summary(typed_group, quits)
+            result["history_refused"] = refused
+            report = args.report or "/tmp/probe_typed_past.json"
+            log("\n== typed-past summary\n" + json.dumps(result, ensure_ascii=False, indent=2))
+            Path(report).write_text(
+                json.dumps({"summary": result, "conversations": [asdict(c) for c in [*typed_group, *quits]]}, ensure_ascii=False, indent=2, default=str),
+                "utf-8",
+            )
         else:
             conversations: list[Conversation] = []
             db_ms = await db_overhead(args.user_id)

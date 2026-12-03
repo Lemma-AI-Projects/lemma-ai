@@ -103,13 +103,17 @@ def test_a_questionnaires_return_says_what_became_of_it() -> None:
 
     answered = [Row("user", "想学物理"), asked("q-1"), Row("user", "【问卷回答】", answer("q-1"))]
     assert now(answered, 1).startswith("用户已交")
-    still_open = [Row("user", "想学物理"), asked("q-1")]
-    assert now(still_open, 1).startswith("还没交")
-    replaced = [Row("user", "想学物理"), asked("q-1"), Row("user", "换个问法"), asked("q-2")]
-    assert now(replaced, 1).startswith("已作废")
-    assert now(replaced, 3).startswith("还没交")
-    # The answer this turn is sending isn't stored yet; it counts.
-    assert now(still_open, 1, user_tool=answer("q-1")).startswith("用户已交")
+    # The message this turn sends isn't stored yet; it counts: typed, the
+    # questionnaire it follows is closed; the answer to it, answered.
+    last_is_card = [Row("user", "想学物理"), asked("q-1")]
+    assert now(last_is_card, 1).startswith("已关闭")
+    assert now(last_is_card, 1, user_tool=answer("q-1")).startswith("用户已交")
+    typed_then_asked = [Row("user", "想学物理"), asked("q-1"), Row("user", "换个问法"), asked("q-2")]
+    assert now(typed_then_asked, 1).startswith("已关闭")
+    assert now(typed_then_asked, 3).startswith("已关闭")
+    # No replayed questionnaire is ever "still open".
+    for rows in (answered, last_is_card, typed_then_asked):
+        assert all("还没交" not in c.result.get("now", "") for m in tool_records.history(rows) for c in m.tool_calls)
     # The id is the program's business, not the model's.
     assert "questionnaireId" not in tool_records.history(answered)[1].tool_calls[0].result
 

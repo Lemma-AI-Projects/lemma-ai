@@ -133,23 +133,46 @@ def answer(qid: str) -> dict:
     return {"type": "questionnaire_answer", "questionnaireId": qid, "questions": QUESTIONS, "answers": {}}
 
 
-def test_status_is_derived_from_the_chain() -> None:
+def statuses(tools: list) -> list:
+    return [t and t.get("status") for t in qs.annotate(tools)]
+
+
+def test_a_questionnaire_is_open_only_while_it_is_the_last_message() -> None:
     graph = {"type": "desmos_graph", "graphId": "g"}
-    tools = [None, card("a"), answer("a"), graph, card("b"), None, card("c")]
-    out = qs.annotate(tools)
-    assert [t and t.get("status") for t in out] == [None, "answered", None, None, "superseded", None, "open"]
-    assert out[3] is graph and "status" not in tools[1]
+    # One entry per message: user, card a, its answer, assistant with a graph,
+    # user, card b, user typing, assistant, card c.
+    tools = [None, card("a"), answer("a"), graph, None, card("b"), None, None, card("c")]
+    assert statuses(tools) == [None, "answered", None, None, None, "closed", None, None, "open"]
+    assert qs.annotate(tools)[3] is graph and "status" not in tools[1]
     assert qs.open_card(tools)["questionnaireId"] == "c"
+    # The user typed: c closes.
+    assert statuses([*tools, None])[-2] == "closed" and qs.open_card([*tools, None]) is None
     assert qs.open_card([card("a"), answer("a")]) is None
     assert qs.open_card([None, graph]) is None
+    assert qs.open_card([]) is None
 
 
-def test_pending_note_points_at_the_replayed_call_or_lists_the_questions() -> None:
-    replayed = qs.pending_note(card("a"), replayed=True)
-    assert "还没有交" in replayed and "掌握到什么程度" not in replayed and "$" not in replayed
-    # A questionnaire sent before tool records were kept: nothing to point at.
-    listed = qs.pending_note(card("a"), replayed=False)
-    assert "1. 掌握到什么程度？（选项：刚入门 / 会一些）" in listed and "$" not in listed
+def test_answered_wins_over_anything_in_between() -> None:
+    """Typed while the typed turn was not written yet, then answered: once
+    both are written, a message sits between the card and its answer."""
+    assert statuses([None, card("a"), None, None, answer("a")])[1] == "answered"
+
+
+def test_any_message_after_it_closes_it_even_another_turns_reply() -> None:
+    """Two tabs: the other turn's reply can land right after the card."""
+    assert statuses([None, card("a"), None])[1] == "closed"
+    assert statuses([None, card("a"), {"type": "desmos_graph", "graphId": "g"}])[1] == "closed"
+
+
+def test_the_typed_turn_is_told_once_that_the_questionnaire_closed() -> None:
+    open_last = [None, card("a")]
+    note = qs.typed_turn_note(open_last)
+    assert note is not None and "$" not in note
+    assert "已经关闭，不能再交" in note and "随时可以交" not in note
+    # The turn after: the questionnaire is not the last message any more.
+    assert qs.typed_turn_note([*open_last, None, None]) is None
+    assert qs.typed_turn_note([None, card("a"), answer("a"), None]) is None
+    assert qs.typed_turn_note([]) is None
 
 
 # ---------- the chat request ----------

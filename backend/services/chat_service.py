@@ -106,20 +106,6 @@ async def _course_of(
     )
 
 
-def _pending_note(rows: list[Any]) -> str | None:
-    """The note for a turn typed past an open questionnaire, if there is one."""
-    pending = questionnaire_service.open_card([row.tool_json for row in rows])
-    if pending is None:
-        return None
-    replayed = any(
-        row.role == "assistant"
-        and row.tool_log_json
-        and (row.tool_json or {}).get("questionnaireId") == pending["questionnaireId"]
-        for row in rows
-    )
-    return questionnaire_service.pending_note(pending, replayed=replayed)
-
-
 async def prepare_turn(
     db: AsyncSession,
     payload: ChatRequest,
@@ -190,7 +176,8 @@ async def prepare_turn(
         user_content=content,
         user_sent_at=datetime.now(UTC),
         history=tool_records.history(rows),
-        extra_instructions=_pending_note(rows),
+        # The user typed past a questionnaire still open: it closes now.
+        extra_instructions=questionnaire_service.typed_turn_note([row.tool_json for row in rows]),
         course=await _course_of(db, user, conversation),
         launch=launch,
     )
