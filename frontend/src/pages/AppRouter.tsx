@@ -12,6 +12,7 @@ import { KnowledgeBasePage } from '@/pages/KnowledgeBasePage'
 import { LandingPage } from '@/pages/LandingPage'
 import { LoginPage } from '@/pages/LoginPage'
 import { PluginsPage } from '@/pages/PluginsPage'
+import { ProcessSandboxPage } from '@/pages/ProcessSandboxPage'
 import { ProjectPage } from '@/pages/ProjectPage'
 import { SchedulePage } from '@/pages/SchedulePage'
 
@@ -76,6 +77,11 @@ const routes: RouteObject[] = [
           {
             path: 'sandbox/courses/:courseId',
             element: <CourseDashboardPage />,
+          },
+          {
+            // [sandbox] 对话里运行流程（思考、联网搜索、建课步骤）的样式调试，示例数据，不发请求。
+            path: 'sandbox/process',
+            element: <ProcessSandboxPage />,
           },
           {
             path: 'project/:id',

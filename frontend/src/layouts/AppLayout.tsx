@@ -129,6 +129,11 @@ export function AppLayout() {
             label="课程中心 Sandbox(调试)"
             to="/sandbox/courses"
           />
+          <SidebarItem
+            icon={FlaskConical}
+            label="运行流程 Sandbox(调试)"
+            to="/sandbox/process"
+          />
           {conversationsQuery.isPending ? (
             <div className="flex flex-col gap-2 px-3 py-1.5">
               <Skeleton className="h-5 w-full" />
