@@ -26,7 +26,9 @@ That turn, and a turn in which revise_course started a revision, is always
 written — with a fallback sentence when the model says nothing or fails,
 ending with `done`. A turn that ends with the course at review or failed
 (read again when the turn ends) without the questionnaire gets it from the
-program.
+program. Every run of the course's build has its course card in the
+conversation: the hand-over's and a revision's come from their tools, the
+one for 再试一次 is sent by the program before the model speaks.
 
 Every turn keeps a record of the tools it called (services/tool_records.py,
 written with the assistant message), and the model's history is rebuilt from
@@ -89,6 +91,9 @@ class TurnContext:
     # Set when the program carried out what the user picked before the turn:
     # what the turn says when the model says nothing or fails.
     executed_text: str | None = None
+    # A card the program sends before the model speaks (the course card of
+    # the run 再试一次 started). It is the turn's one card.
+    leading_card: dict[str, Any] | None = None
 
 
 # The previous turn's write is async (done doesn't wait for it); a fast
@@ -263,6 +268,7 @@ async def _prepare_answer_turn(
         ),
         launch=launch,
         executed_text=taken.fallback_text if taken is not None else None,
+        leading_card=taken.card if taken is not None else None,
     )
 
 
@@ -295,7 +301,7 @@ async def stream_turn(context: TurnContext) -> AsyncIterator[AIChunk]:
     reasoning_parts: list[str] = []
     reasoning_text: str | None = None
     raw_parts: dict[str, Any] | None = None
-    tool_ref: dict[str, Any] | None = None
+    tool_ref: dict[str, Any] | None = context.leading_card
     fallback_text: str | None = None
     calls: list[dict[str, Any]] = []  # the turn's tool record, filled as tools return
     persist_task: asyncio.Task[Any] | None = None
@@ -357,6 +363,7 @@ async def stream_turn(context: TurnContext) -> AsyncIterator[AIChunk]:
             is_new=is_new,
             user_tool=context.user_tool,
             launch=context.launch,
+            card_sent=context.leading_card is not None,
         )
     else:
         tools = conversation_tool_service.build_global_tools(
@@ -393,6 +400,10 @@ async def stream_turn(context: TurnContext) -> AsyncIterator[AIChunk]:
             yield AIChunk(kind="delta", text=text_instead)
 
     try:
+        if context.leading_card is not None:
+            # Before the model speaks: the page has the run's card to show
+            # the process on from the turn's first event.
+            yield AIChunk(kind="tool", tool=context.leading_card)
         async for chunk in chunk_stream:
             if chunk.kind == "delta" and chunk.text:
                 parts.append(chunk.text)

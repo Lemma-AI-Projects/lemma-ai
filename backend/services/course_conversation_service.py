@@ -32,6 +32,13 @@ ends with the course at review or failed — as read again at that moment —
 without the questionnaire (and without starting a revision) gets it from
 the program (program_card).
 
+Every run of the build (the build, a retry, a revision) has one course card
+in the conversation, carrying the run's id and kind (course_card): sent by
+start_course_generation, by revise_course when the revision started, and by
+the program on the turn the user picked 再试一次. When the history is
+loaded each card gets how its run stands (with_runs), so each shows its own
+run and the older ones stay on their result.
+
 The requirements live on the slot table (槽位表,
 ai_conversations.course_requirements_json; rules in
 services/course_builder/slot_table.py). Every turn the SOP shows the table
@@ -80,6 +87,7 @@ from ai import (
 from ai.tools import ToolHandler
 from core.database import AsyncSessionLocal
 from core.errors import BusinessError
+from schemas.course_build import BuildRunOut
 from services import conversation_service, course_builder, course_library, questionnaire_service, tool_records
 from services.conversation_tool_service import TurnToolContext, build_global_tools
 from services.course_builder import (
@@ -433,13 +441,16 @@ def turn_tools(
     is_new: bool,
     user_tool: dict[str, Any] | None,
     launch: course_builder.Launch | None,
+    card_sent: bool = False,
 ) -> tuple[list[ToolBinding], TurnState]:
     """Every tool of a course conversation's turn, sharing one card slot,
     and the turn's state. write_course_slots and start_course_generation are
     there only while asking; after the hand-over the slot table is closed
     and the generic questionnaire is no longer bound. On the turn right
-    after the user picked 先不确认 / 先不试了 there is no ask_course_decision."""
-    ctx = TurnToolContext()
+    after the user picked 先不确认 / 先不试了 there is no ask_course_decision.
+    `card_sent`: the program already sent this turn's card (the course card
+    of the run 再试一次 started), so the slot is taken."""
+    ctx = TurnToolContext(card_emitted=card_sent)
     state = TurnState(ctx=ctx, user_id=user_id, course_id=turn.course_id)
     linked = None if is_new else conversation_id
     outline = (
@@ -478,12 +489,12 @@ def turn_tools(
         return bindings, state
     state.closing_owed = turn.build.closing_owed
 
-    async def start(words: str) -> str | None:
-        code = await _start_revision(
+    async def start(words: str) -> dict[str, Any] | str:
+        started = await _start_revision(
             user_id=user_id, course_id=turn.course_id, words=words, source=turn.words_from, launch=launch
         )
-        state.revision_started = code is None
-        return code
+        state.revision_started = not isinstance(started, str)
+        return started
 
     bindings += review_tools(
         ctx,
@@ -505,18 +516,19 @@ async def _start_revision(
     words: str,
     source: course_builder.RevisionSource,
     launch: course_builder.Launch | None,
-) -> str | None:
-    """None when the revision started; otherwise why not."""
+) -> dict[str, Any] | str:
+    """The course card of the revision's run when it started; otherwise the
+    code of why it did not."""
     if course_id is None or launch is None:
         return "no_launch"
     try:
         async with AsyncSessionLocal() as db:
-            await course_builder.request_revision(
+            build = await course_builder.request_revision(
                 db, user_id=user_id, course_id=course_id, words=words, source=source, launch=launch
             )
     except BusinessError as error:
         return error.code
-    return None
+    return course_card(course_id, run_id=build.run_id, kind=build.kind)
 
 
 def _rejected(template: str, variables: dict[str, str] | None = None, **extra: Any) -> ToolResult:
@@ -527,10 +539,24 @@ def _error(code: str) -> ToolResult:
     return ToolResult(response={"status": "error", "instruction": render_template("course_start_error", {"code": code})})
 
 
-def _course_card(course_id: uuid.UUID, response: dict[str, Any]) -> ToolResult:
+def course_card(
+    course_id: uuid.UUID, *, run_id: uuid.UUID | None, kind: course_builder.RunKind | None
+) -> dict[str, Any]:
+    """The course card (wire shape, also the message's tool_json): one run
+    of the course's build — which run, and its kind (build, retry, revise).
+    A conversation holds one per run; each shows its own run."""
+    return {
+        "type": CARD_TYPE,
+        "courseId": str(course_id),
+        "runId": str(run_id) if run_id is not None else None,
+        "kind": kind,
+    }
+
+
+def _course_card(result: course_builder.HandOverResult, response: dict[str, Any]) -> ToolResult:
     return ToolResult(
         response=response,
-        card={"type": CARD_TYPE, "courseId": str(course_id)},
+        card=course_card(result.course_id, run_id=result.run_id, kind=result.kind),
         fallback_text=CARD_FALLBACK_TEXT,
     )
 
@@ -602,13 +628,10 @@ def _start_handler(
             return
         ctx.card_emitted = True
         if result.started:
-            yield _course_card(
-                result.course_id, {"status": "started", "instruction": render_template("course_start_started")}
-            )
+            yield _course_card(result, {"status": "started", "instruction": render_template("course_start_started")})
         else:
             yield _course_card(
-                result.course_id,
-                {"status": "already_started", "instruction": render_template("course_start_already")},
+                result, {"status": "already_started", "instruction": render_template("course_start_already")}
             )
 
     return handler
@@ -801,8 +824,9 @@ def decision_fallback_text(kind: DecisionKind, *, failed_step: str | None = None
     return f"课程这次没有生成成功，停在「{_STEP_NAMES.get(failed_step, failed_step)}」这一步。要不要再试一次，请看下面的问卷。"
 
 
-# The request verbatim -> None when the revision started, else an error code.
-RevisionStart = Callable[[str], Awaitable[str | None]]
+# The request verbatim -> the course card of the run that started, or the
+# code of why none did.
+RevisionStart = Callable[[str], Awaitable[dict[str, Any] | str]]
 
 
 def decision_card(kind: DecisionKind) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -847,10 +871,13 @@ def decision_handler(
     return handler
 
 
-def revise_handler(*, words: str | None, done: int, start: RevisionStart) -> ToolHandler:
+def revise_handler(ctx: TurnToolContext, *, words: str | None, done: int, start: RevisionStart) -> ToolHandler:
     """revise_course: no arguments. `words` is what the user wrote himself
     this turn (his typed message, or his own words in 「其他」), handed to the
-    revision verbatim; `done` the revisions that changed something so far."""
+    revision verbatim; `done` the revisions that changed something so far.
+    A revision that started sends the course card of its run, so it takes
+    the turn's one card: on a turn that already has a card it is refused
+    before anything starts."""
 
     async def handler(call: ToolCall) -> AsyncIterator[ToolResult]:
         if not words:
@@ -862,11 +889,21 @@ def revise_handler(*, words: str | None, done: int, start: RevisionStart) -> Too
         if done >= MAX_REVISIONS:
             yield _rejected("course_revise_used_up", {"limit": str(MAX_REVISIONS)})
             return
-        code = await start(words)
-        if code is not None:
-            yield ToolResult(response={"status": "error", "instruction": render_template("course_revise_error", {"code": code})})
+        if ctx.card_emitted:
+            yield _rejected("course_revise_one_card")
             return
-        yield ToolResult(response={"status": "started", "instruction": render_template("course_revise_started")})
+        started = await start(words)
+        if isinstance(started, str):
+            yield ToolResult(
+                response={"status": "error", "instruction": render_template("course_revise_error", {"code": started})}
+            )
+            return
+        ctx.card_emitted = True
+        yield ToolResult(
+            response={"status": "started", "instruction": render_template("course_revise_started")},
+            card=started,
+            fallback_text=REVISION_STARTED_TEXT,
+        )
 
     return handler
 
@@ -891,7 +928,8 @@ def review_tools(
     decide = decision_handler(ctx, kind=kind, failed_step=failed_step, on_sent=on_sent)
     bindings.append(ToolBinding(spec=ask_course_decision_spec(), handler=decide))
     if kind == "review" and words is not None:
-        bindings.append(ToolBinding(spec=revise_course_spec(), handler=revise_handler(words=words, done=done, start=start)))
+        revise = revise_handler(ctx, words=words, done=done, start=start)
+        bindings.append(ToolBinding(spec=revise_course_spec(), handler=revise))
     return bindings
 
 
@@ -932,12 +970,15 @@ class TakenDecision:
     """What the user picked in a decision questionnaire, carried out when it
     is one the program acts on. `note`: the system prompt's addition for the
     turn (after 确认); `fallback_text`: what the turn says when the model
-    fails, since something was done (None: nothing was)."""
+    fails, since something was done (None: nothing was); `card`: the course
+    card of the run 再试一次 started, which the program sends before the
+    model speaks."""
 
     kind: DecisionKind
     decision: course_builder.Decision
     note: str | None = None
     fallback_text: str | None = None
+    card: dict[str, Any] | None = None
 
 
 def decision_of(call: dict[str, Any] | None) -> DecisionKind | None:
@@ -987,7 +1028,7 @@ async def take_decision(
     if course_id is None or launch is None:
         raise course_builder.CourseBuilderError(course_builder.STEP_MISMATCH)
     today = await local_today(db, user_id=user_id)
-    await course_builder.decide(
+    build = await course_builder.decide(
         db, user_id=user_id, course_id=course_id, kind=kind, choice=decision.choice, today=today, launch=launch
     )
     settings = CourseSettings.model_validate(settings_json)
@@ -995,7 +1036,59 @@ async def take_decision(
     if decision.choice == "confirm":
         info = await course_library.get_course(db, user_id=user_id, course_id=course_id)
         note = confirmed_note(name=(info.name if info is not None else None) or "", settings=settings)
-    return TakenDecision(kind=kind, decision=decision, note=note, fallback_text=executed_text(kind, decision, settings))
+    card = course_card(course_id, run_id=build.run_id, kind=build.kind) if decision.choice == "retry" else None
+    return TakenDecision(
+        kind=kind, decision=decision, note=note, fallback_text=executed_text(kind, decision, settings), card=card
+    )
+
+
+# ---------- the course cards and 系统通知 of a loaded history ----------
+
+
+def course_event(course_id: uuid.UUID, *, event: course_builder.ClosingEvent, run_id: uuid.UUID) -> dict[str, Any]:
+    """The tool_json of a closing turn's system message: which run it is
+    about. For ready and revised that run produced a version of the course,
+    and the page shows the version under the closing answer."""
+    return {"type": EVENT_TYPE, "courseId": str(course_id), "event": event, "runId": str(run_id)}
+
+
+async def with_runs(
+    db: AsyncSession, *, user_id: uuid.UUID, tools: Sequence[dict[str, Any] | None]
+) -> list[dict[str, Any] | None]:
+    """The tool_json of a conversation's messages (one entry per message)
+    with the run attached as `run` (wire shape) to each course card and each
+    系统通知 of the course: how that run of the build stands — so every
+    card shows its own run, the older ones stay on their result, and a
+    version (the run of a ready / revised notification) says where it stands
+    now. `run` is None when the run isn't recorded, or the course is gone.
+    Other tools come back unchanged; a conversation without either costs
+    nothing."""
+    out = list(tools)
+    cards = [
+        index
+        for index, tool in enumerate(tools)
+        if isinstance(tool, dict) and tool.get("type") in (CARD_TYPE, EVENT_TYPE)
+    ]
+    runs: dict[str, dict[str, dict[str, Any]]] = {}  # course id -> run id -> run
+    for index in cards:
+        tool = tools[index]
+        assert tool is not None
+        course = str(tool.get("courseId"))
+        if course not in runs:
+            runs[course] = await _runs_of(db, user_id=user_id, course=course)
+        out[index] = {**tool, "run": runs[course].get(str(tool.get("runId")))}
+    return out
+
+
+async def _runs_of(db: AsyncSession, *, user_id: uuid.UUID, course: str) -> dict[str, dict[str, Any]]:
+    try:
+        build = await course_builder.get_build(db, user_id=user_id, course_id=uuid.UUID(course))
+    except (ValueError, course_library.CourseLibraryError):
+        return {}
+    return {
+        str(run.run_id): BuildRunOut.model_validate(run.model_dump()).model_dump(mode="json", by_alias=True)
+        for run in build.runs
+    }
 
 
 # ---------- the closing turn (run by the build's task) ----------
@@ -1180,7 +1273,7 @@ async def close_turn(closing: course_builder.Closing) -> course_builder.WriteClo
         calls.append({"tool": ASK_COURSE_DECISION, "args": {}, "result": response, "step": max(steps, default=0) + 1, "at": len(said)})
     text = said or (card_fallback if not failed and card_fallback else closing_fallback_text(closing, syllabus, kind=kind))
     log = tool_records.log_of(calls, silent=not said)
-    event_tool = {"type": EVENT_TYPE, "courseId": str(closing.course_id), "event": closing.event}
+    event_tool = course_event(closing.course_id, event=closing.event, run_id=closing.run_id)
 
     async def write(db: AsyncSession) -> None:
         await conversation_service.add_closing(

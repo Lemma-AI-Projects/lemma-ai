@@ -184,13 +184,18 @@ def course_turn(stage: str, build: BuildView, **more: Any) -> TurnContext:
     return context(course=course, launch=lambda *_: None)
 
 
+RUN = uuid.uuid4()
+REVISE_CARD = ccs.course_card(COURSE, run_id=RUN, kind="revise")
+
+
 def revision_starts(monkeypatch: pytest.MonkeyPatch, code: str | None = None) -> list[str]:
-    """revise_course against a stand-in for the build: `code` None starts it."""
+    """revise_course against a stand-in for the build: `code` None starts
+    it (the run's course card comes back)."""
     started: list[str] = []
 
-    async def start(*, words: str, **_: Any) -> str | None:
+    async def start(*, words: str, **_: Any) -> dict[str, Any] | str:
         started.append(words)
-        return code
+        return code if code is not None else REVISE_CARD
 
     monkeypatch.setattr(ccs, "_start_revision", start)
     return started
@@ -206,16 +211,17 @@ def build_reads_as(monkeypatch: pytest.MonkeyPatch, build: BuildView | None) -> 
 @pytest.mark.parametrize("fails", [True, False])
 async def test_a_turn_that_started_a_revision_is_written_whatever_the_model_does_next(monkeypatch, persisted, fails: bool) -> None:
     """The model fails after revise_course, or ends without a word: the
-    user's words and a fallback sentence are in the conversation, and the
-    turn ends with done."""
+    user's words, the run's course card and a fallback sentence are in the
+    conversation, and the turn ends with done."""
     started = revision_starts(monkeypatch)
     turn = course_turn("review", built("review", "waiting_user"), words=WORDS)
     out = await run(monkeypatch, [[REVISE]], turn, fails=fails)
 
     assert started == [WORDS]
-    assert [c.kind for c in out] == ["delta", "done"] and out[0].text == ccs.REVISION_STARTED_TEXT
+    assert [c.kind for c in out] == ["tool", "delta", "done"]
+    assert out[0].tool == REVISE_CARD and out[1].text == ccs.REVISION_STARTED_TEXT
     assert len(persisted) == 1 and persisted[0]["user_content"] == turn.user_content
-    assert persisted[0]["assistant_content"] == ccs.REVISION_STARTED_TEXT and persisted[0]["tool_ref"] is None
+    assert persisted[0]["assistant_content"] == ccs.REVISION_STARTED_TEXT and persisted[0]["tool_ref"] == REVISE_CARD
     log = persisted[0]["tool_log"]
     assert log["silent"] is True and [(c["tool"], c["result"]["status"]) for c in log["calls"]] == [("revise_course", "started")]
 
@@ -223,8 +229,56 @@ async def test_a_turn_that_started_a_revision_is_written_whatever_the_model_does
 async def test_a_started_revision_keeps_what_the_model_said_before_it_failed(monkeypatch, persisted) -> None:
     revision_starts(monkeypatch)
     out = await run(monkeypatch, [[REVISE], ["好，开始"]], course_turn("review", built("review", "waiting_user"), words=WORDS), fails=True)
-    assert [c.kind for c in out] == ["delta", "done"] and out[0].text == "好，开始"
+    assert [c.kind for c in out] == ["tool", "delta", "done"] and out[1].text == "好，开始"
     assert persisted[0]["assistant_content"] == "好，开始" and "silent" not in persisted[0]["tool_log"]
+    assert persisted[0]["tool_ref"] == REVISE_CARD
+
+
+async def test_a_revision_turn_ends_without_the_questionnaire(monkeypatch, persisted) -> None:
+    """The run's card is the turn's one card: the program adds no questionnaire."""
+    revision_starts(monkeypatch)
+    build_reads_as(monkeypatch, built("review", "waiting_user"))
+    out = await run(monkeypatch, [[REVISE], ["好，开始改了。"]], course_turn("review", built("review", "waiting_user"), words=WORDS))
+    assert [c.kind for c in out] == ["tool", "delta", "done"] and persisted[0]["tool_ref"] == REVISE_CARD
+
+
+# ---------- 再试一次: the program sends the run's card before the model speaks ----------
+
+RETRY_CARD = ccs.course_card(COURSE, run_id=uuid.uuid4(), kind="retry")
+
+
+def retried(**more: Any) -> TurnContext:
+    """The turn after the user picked 再试一次: the run started before it."""
+    turn = course_turn("building", built("draw_map", "running"))
+    turn.executed_text = "已经重新开始生成。"
+    turn.leading_card = RETRY_CARD
+    return turn
+
+
+async def test_the_retry_turn_starts_with_the_runs_course_card(monkeypatch, persisted) -> None:
+    build_reads_as(monkeypatch, built("draw_map", "running"))
+    out = await run(monkeypatch, [["好，重新开始了。"]], retried())
+    assert [c.kind for c in out] == ["tool", "delta", "done"] and out[0].tool == RETRY_CARD
+    assert persisted[0]["tool_ref"] == RETRY_CARD and persisted[0]["assistant_content"] == "好，重新开始了。"
+    assert persisted[0]["tool_log"] is None  # the program's card: no tool call of the model's
+
+
+async def test_the_retry_turn_is_written_with_its_card_when_the_model_fails(monkeypatch, persisted) -> None:
+    out = await run(monkeypatch, [], retried(), fails=True)
+    assert [c.kind for c in out] == ["tool", "delta", "done"]
+    assert out[0].tool == RETRY_CARD and out[1].text == "已经重新开始生成。"
+    assert persisted[0]["tool_ref"] == RETRY_CARD and persisted[0]["assistant_content"] == "已经重新开始生成。"
+
+
+async def test_the_programs_card_is_the_turns_one_card(monkeypatch, persisted) -> None:
+    """Whatever else would send a card on that turn is refused."""
+    build_reads_as(monkeypatch, built("draw_map", "running"))
+    graph = ("render_desmos_graph", {"expressions": [{"latex": "y=x"}]})
+    # The first call is handed the drawing spec; the second would draw.
+    await run(monkeypatch, [[graph], [graph], ["图这一轮发不了。"]], retried())
+    calls = persisted[0]["tool_log"]["calls"]
+    assert [(c["tool"], c["result"]["status"]) for c in calls] == [("render_desmos_graph", "spec_required"), ("render_desmos_graph", "rejected")]
+    assert persisted[0]["tool_ref"] == RETRY_CARD
 
 
 async def test_a_revision_that_did_not_start_changes_nothing_about_a_failed_turn(monkeypatch, persisted) -> None:

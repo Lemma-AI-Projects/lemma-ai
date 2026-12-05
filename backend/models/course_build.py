@@ -24,6 +24,10 @@ class CourseBuild(Base):
     over from: one course per conversation. SET NULL when the conversation
     is deleted (its unconfirmed course is deleted with it).
 
+    runs_json: every run (each start of the builder's task: the build, a
+    retry, a revision), oldest first, with its kind and, once the build has
+    moved on from it, how it ended. The conversation's course cards each
+    point at one run by its id.
     revisions_json: the user's revision requests, oldest first, each with
     what became of it; one not dealt with yet makes the step `revise`.
     closed_run_id: the run whose closing turn (the 系统通知 and the course
@@ -67,6 +71,7 @@ class CourseBuild(Base):
     # The last check's findings, verbatim, when the failure was a refusal.
     error_problems_json: Mapped[list[str] | None] = mapped_column(JSONB, nullable=True)
     revisions_json: Mapped[list[dict[str, Any]] | None] = mapped_column(JSONB, nullable=True)
+    runs_json: Mapped[list[dict[str, Any]] | None] = mapped_column(JSONB, nullable=True)
     closed_run_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
     # Retired: the builder keeps no intermediate data any more (the old
     # questionnaire and the map draft of the cross check lived here). No

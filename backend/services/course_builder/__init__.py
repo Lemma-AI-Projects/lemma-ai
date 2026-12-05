@@ -30,12 +30,16 @@ its closing turn owes it: poll_build claims it for the closing-only task
 (close_run), or a turn of the conversation that sent the questionnaire
 itself closes it (close_by_turn).
 
+Every start of the task is a run with a kind (build, retry, revise); the
+build view lists them with how each ended (runs.py), and the conversation's
+course cards each point at one by its id.
+
 Entries it calls:
 - course library: create_course, write_qa_pairs, check_knowledge_map,
   check_syllabus_with_map, write_knowledge_map, write_syllabus,
   confirm_course; get_course, get_knowledge_map;
 - course scheduler: save_plan, get_plan, place_into_schedule,
-  placed_lessons.
+  placed_lessons, preview_placement.
 
 This module is the only public entry.
 """
@@ -106,6 +110,7 @@ from services.course_builder.slot_table import table_text as slot_table_text
 from services.course_builder.slot_table import write as write_slots
 from services.course_builder.types import (
     BuildError,
+    BuildRun,
     BuildStatus,
     BuildStep,
     BuildView,
@@ -115,11 +120,16 @@ from services.course_builder.types import (
     HandOver,
     HandOverResult,
     PeriodChoice,
+    Placement,
     Question,
     RevisionRecord,
     RevisionSource,
+    RunKind,
+    RunResult,
+    RunRevision,
     ScheduleChoice,
     ScheduleView,
+    VersionState,
     Volume,
 )
 
@@ -143,6 +153,7 @@ __all__ = [
     "STEP_MISMATCH",
     "AICall",
     "BuildError",
+    "BuildRun",
     "BuildStatus",
     "BuildStep",
     "BuildView",
@@ -159,14 +170,19 @@ __all__ = [
     "Launch",
     "LaunchClose",
     "PeriodChoice",
+    "Placement",
     "Question",
     "Revision",
     "RevisionRecord",
     "RevisionSource",
+    "RunKind",
+    "RunResult",
+    "RunRevision",
     "ScheduleChoice",
     "ScheduleView",
     "SlotChanges",
     "SlotTable",
+    "VersionState",
     "Volume",
     "WriteClosing",
     "arrange_syllabus",

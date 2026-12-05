@@ -63,6 +63,7 @@ def test_the_sop_fixes_the_order_of_a_turn() -> None:
         ("course_revise_too_long", {"limit": "2000"}),
         ("course_revise_no_words", {}),
         ("course_revise_error", {"code": "x"}),
+        ("course_revise_one_card", {}),
         ("course_confirmed_note", {"name": "N", "schedule": "S"}),
         ("course_schedule_on_confirm", {"schedule": "S"}),
         ("course_schedule_none_on_confirm", {}),

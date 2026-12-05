@@ -1,4 +1,4 @@
-"""排进日程, 查已排的日子, 撤走任务.
+"""排进日程, 预览排期, 查已排的日子, 撤走任务.
 
 Reads lessons through the course library's public queries and load through
 the schedule rules layer; writes tasks only through the schedule book's
@@ -18,7 +18,7 @@ from services.course_scheduling.algorithm import plan_dates
 from services.course_scheduling.errors import COURSE_NOT_CONFIRMED, CourseSchedulingError
 from services.course_scheduling.periods import end_date_for
 from services.course_scheduling.plans import get_plan, read_plan_fresh, set_dates
-from services.course_scheduling.types import COURSE_SOURCE_KIND, LessonDate, SchedulePlan
+from services.course_scheduling.types import COURSE_SOURCE_KIND, LessonDate, SchedulePlan, SchedulePreview
 from services.product_params import COURSE_SCHEDULING
 
 
@@ -112,6 +112,44 @@ async def placed_lessons(
         )
         for task in tasks
     ]
+
+
+async def preview_placement(
+    db: AsyncSession, *, user_id: uuid.UUID, course_id: uuid.UUID, today: date
+) -> SchedulePreview | None:
+    """预览排期: the day every lesson would get if the course were placed
+    into the schedule right now. A read: nothing is written, and the
+    schedule lock is not taken here.
+
+    The dates come from the same calls, in the same order, as
+    place_into_schedule's step 5 — the syllabus, the period from today, the
+    load from today on without this course (查负荷, which processes overdue
+    first, as placing does), plan_dates — so placing on the same day, with
+    the schedule unchanged in between, gives exactly these dates. Like every
+    schedule query, 查负荷 takes the lock only to process today's overdue
+    once (a try-lock, never a wait), and answers resource_busy when that is
+    still running elsewhere.
+
+    None when there is nothing to preview: no plan (不排期), already placed
+    (the real days are placed_lessons'), or no syllabus yet."""
+    plan = await get_plan(db, user_id=user_id, course_id=course_id)
+    if plan is None or plan.start_date is not None:
+        return None
+    source = course_source(course_id)
+    _, lessons = await _lessons(db, user_id=user_id, course_id=course_id)
+    if not lessons:
+        return None
+    start, end = today, end_date(plan, today)
+    load = await existing_load(db, user_id=user_id, start=start, today=today, exclude=source)
+    dates = lesson_dates(plan, [lesson.weight for lesson in lessons], start=start, end=end, load=load)
+    return SchedulePreview(
+        start_date=start,
+        end_date=end,
+        lessons=[
+            LessonDate(lesson_id=lesson.id, number=lesson.number, planned_date=day, status="todo")
+            for lesson, day in zip(lessons, dates, strict=True)
+        ],
+    )
 
 
 async def place_into_schedule(

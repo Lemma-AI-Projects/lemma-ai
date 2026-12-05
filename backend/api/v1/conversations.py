@@ -12,7 +12,12 @@ from schemas.conversation import (
     ConversationOut,
     ConversationUpdateIn,
 )
-from services import conversation_service, project_service, questionnaire_service
+from services import (
+    conversation_service,
+    course_conversation_service,
+    project_service,
+    questionnaire_service,
+)
 
 router = APIRouter(prefix="/conversations", tags=["conversations"])
 
@@ -63,8 +68,10 @@ async def list_messages(
     rows = await conversation_service.list_messages(
         db, conversation_id=conversation.id
     )
-    # Questionnaire cards carry their status, derived from the whole chain.
+    # Questionnaire cards carry their status, derived from the whole chain;
+    # course cards carry the run of the build each one shows.
     tools = questionnaire_service.annotate([row.tool_json for row in rows])
+    tools = await course_conversation_service.with_runs(db, user_id=current_user.id, tools=tools)
     return [
         ConversationMessageOut.model_validate(
             {

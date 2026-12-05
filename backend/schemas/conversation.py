@@ -57,7 +57,14 @@ class ConversationMessageOut(BaseModel):
     # conversation's last message; closed once the user typed instead of
     # answering, after which it can't be answered); the user message that
     # answered it carries {"type": "questionnaire_answer", "questionnaireId",
-    # "questions", "answers"}.
+    # "questions", "answers"}. A course card ({"type": "course_build",
+    # "courseId", "runId", "kind": build | retry | revise}) also carries
+    # "run": the run of the build it shows, as schemas/course_build.py
+    # BuildRunOut (null when the run isn't recorded or the course is gone).
+    # So does a course's 系统通知 (role system; {"type": "course_event",
+    # "courseId", "event": ready | revised | unchanged | failed |
+    # revise_failed, "runId"}): for ready and revised, run.version says where
+    # the version that run produced stands now.
     tool: dict[str, Any] | None = Field(default=None, validation_alias="tool_json")
     created_at: datetime
 

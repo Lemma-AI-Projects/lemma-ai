@@ -10,6 +10,10 @@ since this package may not import tasks. If enqueueing fails the run is
 recorded as failed (enqueue_failed); it then owes its closing turn, which
 the next poll claims.
 
+Every run started here is added to the build's runs with its kind (build,
+retry, revise), and the run before it gets its end written down in the same
+scope (runs.py); the closing turn alone is not a new run.
+
 Lock order everywhere: course_builds row -> course row -> schedule lock.
 """
 
@@ -24,7 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.transaction import transaction
 from services import course_library, course_scheduling
-from services.course_builder import slot_table, store
+from services.course_builder import runs, slot_table, store
 from services.course_builder.errors import (
     DEADLINE_NOT_AFTER_TODAY,
     ENQUEUE_FAILED,
@@ -54,6 +58,7 @@ from services.course_builder.steps import (
 )
 from services.course_builder.types import (
     BuildError,
+    BuildStatus,
     BuildStep,
     BuildView,
     CourseSettings,
@@ -61,6 +66,7 @@ from services.course_builder.types import (
     HandOverResult,
     RevisionRecord,
     RevisionSource,
+    RunRecord,
     ScheduleView,
     pending_revision,
     revisions_done,
@@ -100,9 +106,23 @@ async def _launch(course_id: uuid.UUID, run_id: uuid.UUID, launch: Launch) -> No
         await give_up(course_id, run_id, code=ENQUEUE_FAILED)
 
 
-def _step_and_status(row: store.BuildRow, course: CourseInfo) -> tuple[BuildStep, str]:
+def _standing(row: store.BuildRow, course: CourseInfo) -> tuple[BuildStep, BuildStatus, BuildError | None]:
+    """Where the build stands: the step, the status the page sees, and the
+    error when failed (the stored findings only for the stored failure)."""
     step = current_step(facts_of(course, row.revisions))
-    return step, page_status(step, row.run, now=row.now)[0]
+    status, code = page_status(step, row.run, now=row.now)
+    error = None
+    if code is not None:
+        stored = row.run.status == "failed" and code == row.run.error_code
+        error = BuildError(code=code, problems=row.run.error_problems if stored else [])
+    return step, status, error
+
+
+def _settled_runs(row: store.BuildRow, course: CourseInfo) -> list[RunRecord]:
+    """The build's runs with the latest one's end written down, right before
+    something moves the build on from it."""
+    step, status, error = _standing(row, course)
+    return runs.settled(row.runs, step=step, status=status, error=error, revisions=row.revisions)
 
 
 def _owed(row: store.BuildRow, step: BuildStep) -> bool:
@@ -150,10 +170,10 @@ async def hand_over(
     deadline_not_after_today. The qa pairs written are the six slots in slot
     order, the extras, then every answered question never put into a slot.
     A conversation that already handed over gets its course back with
-    started=False."""
+    started=False and its latest run."""
     existing = await store.find_by_conversation(db, user_id=user_id, conversation_id=request.conversation_id)
     if existing is not None:
-        return HandOverResult(course_id=existing, started=False)
+        return await _handed_over_before(db, existing)
     doubled = slot_table.doubled(request.table, request.questions)
     if doubled:
         raise CourseBuilderError(REQUIREMENTS_DOUBLED, problems=doubled)
@@ -186,25 +206,34 @@ async def hand_over(
                 conversation_id=request.conversation_id,
                 run_id=run_id,
                 lease_s=LEASE_S,
+                runs=[RunRecord(run_id=run_id, kind="build")],
             )
     except IntegrityError:
         # Two hand-overs from the same conversation at once: the other won.
         existing = await store.find_by_conversation(db, user_id=user_id, conversation_id=request.conversation_id)
         if existing is not None:
-            return HandOverResult(course_id=existing, started=False)
+            return await _handed_over_before(db, existing)
         raise
     await _launch(course_id, run_id, launch)
-    return HandOverResult(course_id=course_id, started=True)
+    return HandOverResult(course_id=course_id, started=True, run_id=run_id, kind="build")
+
+
+async def _handed_over_before(db: AsyncSession, course_id: uuid.UUID) -> HandOverResult:
+    """The conversation's course, with its latest run for the course card."""
+    row = await store.read(db, course_id=course_id)
+    last = row.runs[-1] if row is not None and row.runs else None
+    return HandOverResult(
+        course_id=course_id,
+        started=False,
+        run_id=last.run_id if last is not None else None,
+        kind=last.kind if last is not None else None,
+    )
 
 
 def _view(row: store.BuildRow, course: CourseInfo) -> BuildView:
-    step = current_step(facts_of(course, row.revisions))
-    status, code = page_status(step, row.run, now=row.now)
-    error = None
-    if code is not None:
-        stored = row.run.status == "failed" and code == row.run.error_code
-        error = BuildError(code=code, problems=row.run.error_problems if stored else [])
+    step, status, error = _standing(row, course)
     pending = pending_revision(row.revisions)
+    shown = runs.runs_view(row.runs, step=step, status=status, error=error, revisions=row.revisions)
     return BuildView(
         course_id=row.course_id,
         conversation_id=row.conversation_id,
@@ -212,6 +241,9 @@ def _view(row: store.BuildRow, course: CourseInfo) -> BuildView:
         status=status,
         error=error,
         updated_at=row.updated_at,
+        run_id=shown[-1].run_id if shown else None,
+        kind=shown[-1].kind if shown else None,
+        runs=shown,
         revisions_done=revisions_done(row.revisions),
         revision_request=pending.words if pending is not None else None,
         closing_owed=_owed(row, step),
@@ -296,31 +328,38 @@ async def _confirm(db: AsyncSession, *, user_id: uuid.UUID, course_id: uuid.UUID
 async def _retry(
     db: AsyncSession, *, user_id: uuid.UUID, course_id: uuid.UUID, kind: DecisionKind, launch: Launch
 ) -> None:
-    """再试一次: a new run from the step that failed — the build (kind retry)
-    or the revision, with the same request (kind revise_failed). Refused with
-    step_mismatch unless the build shows failed at such a step."""
+    """再试一次: a new run (kind retry) from the step that failed — the build
+    (questionnaire retry) or the revision, with the same request
+    (questionnaire revise_failed). The run that failed is written down as
+    failed. Refused with step_mismatch unless the build shows failed at such
+    a step."""
     async with transaction(db):
         row, course = await _locked(db, user_id=user_id, course_id=course_id)
-        step, status = _step_and_status(row, course)
+        step, status, _ = _standing(row, course)
         expected = ("revise",) if kind == "revise_failed" else ("draw_map", "arrange_syllabus")
         if status != "failed" or step not in expected:
             raise CourseBuilderError(STEP_MISMATCH)
         run_id = uuid.uuid4()
+        revision = len(row.revisions) - 1 if step == "revise" and row.revisions else None
+        record = RunRecord(run_id=run_id, kind="retry", revision=revision)
+        await store.set_runs(db, course_id=course_id, runs=[*_settled_runs(row, course), record])
         await store.start_run(db, course_id=course_id, run_id=run_id, lease_s=LEASE_S)
     await _launch(course_id, run_id, launch)
 
 
 async def _keep_previous(db: AsyncSession, *, user_id: uuid.UUID, course_id: uuid.UUID) -> None:
-    """不改了，用上一版: the failed revision's request is dropped and the
-    build is back at review. Refused with step_mismatch unless the build
-    shows failed at the revision."""
+    """不改了，用上一版: the failed revision's request is dropped, the run
+    that last failed at it is written down as abandoned, and the build is
+    back at review. Refused with step_mismatch unless the build shows failed
+    at the revision."""
     async with transaction(db):
         row, course = await _locked(db, user_id=user_id, course_id=course_id)
-        step, status = _step_and_status(row, course)
+        step, status, _ = _standing(row, course)
         pending = pending_revision(row.revisions)
         if status != "failed" or step != "revise" or pending is None:
             raise CourseBuilderError(STEP_MISMATCH)
         dropped = pending.model_copy(update={"outcome": "dropped", "run_id": row.run.run_id})
+        await store.set_runs(db, course_id=course_id, runs=runs.abandoned(_settled_runs(row, course)))
         await store.set_revisions(db, course_id=course_id, revisions=[*row.revisions[:-1], dropped])
         await store.finish_run(db, course_id=course_id)
 
@@ -361,19 +400,23 @@ async def request_revision(
     launch: Launch,
 ) -> BuildView:
     """A revision request, the user's words verbatim: recorded and a new run
-    started (step revise) in one scope, enqueued after the commit. Only at
-    review with nothing running (step_mismatch), and only while revisions
-    are left (revisions_used_up)."""
+    (kind revise) started in one scope, enqueued after the commit; the view
+    that comes back has the run's id. Only at review with nothing running
+    (step_mismatch), and only while revisions are left (revisions_used_up)."""
     async with transaction(db):
         row, course = await _locked(db, user_id=user_id, course_id=course_id)
-        step, status = _step_and_status(row, course)
+        step, status, _ = _standing(row, course)
         if step != "review" or status != "waiting_user":
             raise CourseBuilderError(STEP_MISMATCH)
         if revisions_done(row.revisions) >= COURSE_BUILDER.max_revisions:
             raise CourseBuilderError(REVISIONS_USED_UP)
+        run_id = uuid.uuid4()
+        # Settled against the revisions as they are: the new request is not
+        # the previous run's.
+        started = RunRecord(run_id=run_id, kind="revise", revision=len(row.revisions))
+        await store.set_runs(db, course_id=course_id, runs=[*_settled_runs(row, course), started])
         record = RevisionRecord(words=words, source=source, at=datetime.now(UTC))
         await store.set_revisions(db, course_id=course_id, revisions=[*row.revisions, record])
-        run_id = uuid.uuid4()
         await store.start_run(db, course_id=course_id, run_id=run_id, lease_s=LEASE_S)
     await _launch(course_id, run_id, launch)
     return await get_build(db, user_id=user_id, course_id=course_id)
@@ -382,18 +425,35 @@ async def request_revision(
 async def get_schedule(
     db: AsyncSession, *, user_id: uuid.UUID, course_id: uuid.UUID, today: date
 ) -> ScheduleView:
-    """这门课的日程: the plan in the page's shape, the period fixed when it
-    was placed, and every lesson's day in the schedule (查已排的日子: overdue
-    is processed first). Before placement the plan is there and the lessons
-    are empty; without a plan everything is empty."""
+    """这门课的日程: the plan in the page's shape, the period, and every
+    lesson's day.
+    - placed (the course is confirmed and in the schedule): the period fixed
+      when it was placed and the days the schedule has (查已排的日子:
+      overdue is processed first);
+    - preview (a plan, a syllabus, not placed yet): the period and the days
+      that placing it today would give (预览排期) — computed, nothing
+      written, the same dates a confirmation today places while the
+      schedule stays as it is;
+    - none (不排期, or no syllabus yet): the plan if any, nothing else.
+    A read: no build row or course row is locked."""
     await _course(db, user_id=user_id, course_id=course_id)
     plan = await course_scheduling.get_plan(db, user_id=user_id, course_id=course_id)
-    lessons = await course_scheduling.placed_lessons(
-        db, user_id=user_id, course_id=course_id, today=today
-    )
+    if plan is not None and plan.start_date is not None:
+        lessons = await course_scheduling.placed_lessons(db, user_id=user_id, course_id=course_id, today=today)
+        return ScheduleView(
+            plan=choice_from_plan(plan),
+            placement="placed",
+            period_start=plan.start_date,
+            period_end=plan.end_date,
+            lessons=lessons,
+        )
+    preview = await course_scheduling.preview_placement(db, user_id=user_id, course_id=course_id, today=today)
+    if preview is None:
+        return ScheduleView(plan=choice_from_plan(plan), placement="none", period_start=None, period_end=None, lessons=[])
     return ScheduleView(
         plan=choice_from_plan(plan),
-        period_start=plan.start_date if plan is not None else None,
-        period_end=plan.end_date if plan is not None else None,
-        lessons=lessons,
+        placement="preview",
+        period_start=preview.start_date,
+        period_end=preview.end_date,
+        lessons=preview.lessons,
     )

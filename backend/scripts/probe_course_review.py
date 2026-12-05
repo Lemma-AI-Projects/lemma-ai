@@ -358,9 +358,11 @@ async def run_turn(
     ctx = TurnToolContext()
     has_syllabus = stage != "failed"
 
-    async def start(text: str) -> str | None:
+    async def start(text: str) -> dict[str, Any] | str:
+        """The revision starts in memory: the words are noted and the run's
+        course card comes back, as from the live start."""
         turn.revise_words.append(text)
-        return None
+        return ccs.course_card(uuid.uuid4(), run_id=uuid.uuid4(), kind="revise")
 
     tools = build_global_tools(user_id=user_id, conversation_id=None, ctx=ctx)
     extra = None
@@ -402,8 +404,11 @@ async def run_turn(
                         turn.first_text_ms = int((time.monotonic() - started) * 1000)
                     turn.text += chunk.text
                 elif chunk.kind == "tool" and chunk.tool:
-                    turn.card = chunk.tool
-                    turn.fallback_text = chunk.fallback_text
+                    # `card` is the turn's questionnaire; a started revision's
+                    # course card is not one.
+                    if chunk.tool.get("type") == questionnaire_service.CARD_TYPE:
+                        turn.card = chunk.tool
+                        turn.fallback_text = chunk.fallback_text
                 elif chunk.kind == "done" and chunk.raw_parts:
                     turn.requests = sum(1 for m in chunk.raw_parts["messages"] if m["kind"] == "response")
                 elif chunk.kind == "error":

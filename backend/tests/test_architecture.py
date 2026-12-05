@@ -75,6 +75,7 @@ PURE_MODULES = frozenset(
         "services.course_builder.settings",
         "services.course_builder.slot_table",
         "services.course_builder.review",
+        "services.course_builder.runs",
         "services.course_builder.map_checks",
         "services.course_builder.syllabus_checks",
         "services.course_builder.texts",

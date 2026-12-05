@@ -20,6 +20,7 @@ from services.course_scheduling.plans import get_plan, save_plan
 from services.course_scheduling.scheduler import (
     place_into_schedule,
     placed_lessons,
+    preview_placement,
     withdraw_course_tasks,
 )
 from services.course_scheduling.source import register_as_schedule_source
@@ -29,6 +30,7 @@ from services.course_scheduling.types import (
     PlanInput,
     SchedulePeriod,
     SchedulePlan,
+    SchedulePreview,
     Weekday,
 )
 
@@ -41,10 +43,12 @@ __all__ = [
     "PlanInput",
     "SchedulePeriod",
     "SchedulePlan",
+    "SchedulePreview",
     "Weekday",
     "get_plan",
     "place_into_schedule",
     "placed_lessons",
+    "preview_placement",
     "register_as_schedule_source",
     "save_plan",
     "withdraw_course_tasks",

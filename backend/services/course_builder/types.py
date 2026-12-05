@@ -91,10 +91,14 @@ class HandOver(BaseModel):
 @dataclass(frozen=True)
 class HandOverResult:
     """started: this hand-over created the course and its first run; False
-    when the conversation's course already existed (handed over before)."""
+    when the conversation's course already existed (handed over before).
+    run_id / kind: the run the course card shows — the one just started, or
+    the course's latest (None for a build without recorded runs)."""
 
     course_id: uuid.UUID
     started: bool
+    run_id: uuid.UUID | None = None
+    kind: "RunKind | None" = None
 
 
 # ---------- derived state ----------
@@ -152,6 +156,36 @@ def revisions_done(revisions: list[RevisionRecord]) -> int:
     return sum(1 for record in revisions if record.outcome == "revised")
 
 
+# ---------- runs (course_builds.runs_json) ----------
+
+# build: the first run, started by the hand-over. retry: the user picked
+# 再试一次 after a failure (of the build, or of a revision). revise: a
+# revision request started it.
+RunKind = Literal["build", "retry", "revise"]
+# How a run ended, once that is settled. succeeded: the course got to
+# review (built, or revised). unchanged: the revision changed nothing (not
+# counted). failed: it stopped at failed_step. abandoned: its revision failed
+# and the user kept the previous version.
+RunEnd = Literal["succeeded", "unchanged", "failed", "abandoned"]
+RunResult = Literal["running", "succeeded", "unchanged", "failed", "abandoned"]
+
+
+class RunRecord(BaseModel):
+    """One run as the build record keeps it. `result` stays None while the
+    run is the build's latest (how it stands is read off the build then); it
+    is written down when the next run starts, or when the user gives its
+    revision up. `revision`: the index in revisions_json of the request it
+    works on (a revise run, or the retry of one)."""
+
+    run_id: uuid.UUID
+    kind: RunKind
+    revision: int | None = None
+    result: RunEnd | None = None
+    failed_step: BuildStep | None = None
+    error_code: str | None = None
+    error_problems: list[str] = Field(default_factory=list)
+
+
 # ---------- the closing turn ----------
 
 # ready: built; revised / unchanged: a revision ended; failed: the build
@@ -167,6 +201,7 @@ class Closing:
     course_id: uuid.UUID
     user_id: uuid.UUID
     conversation_id: uuid.UUID
+    run_id: uuid.UUID  # the run being closed; for ready / revised, the one that produced the version
     event: ClosingEvent
     revisions_done: int
     step: BuildStep | None = None  # failed / revise_failed: where it stopped
@@ -192,8 +227,44 @@ class BuildError(BaseModel):
     problems: list[str]
 
 
+class RunRevision(BaseModel):
+    """The revision a run worked on: the user's words verbatim; what changed
+    (one sentence each, the program's comparison of the two versions; empty
+    unless this run revised the course); what was not done, and why."""
+
+    words: str
+    changes: list[str]
+    unmet: list[str]
+
+
+# Where a version of the course stands. awaiting_confirmation: the latest
+# one, waiting for the user. on_hold: the latest one, while a revision of it
+# is going on or failed and isn't decided. superseded: a later revision
+# succeeded. confirmed: the user confirmed it.
+VersionState = Literal["awaiting_confirmation", "on_hold", "superseded", "confirmed"]
+
+
+class BuildRun(BaseModel):
+    """One run of the build as the page is shown it (each course card in the
+    conversation shows its own). failed_step / error: where and why it
+    stopped, for failed and abandoned. revision: for a run that revises.
+    version: set for a run that produced a version of the course (result
+    succeeded) — where that version stands now."""
+
+    run_id: uuid.UUID
+    kind: RunKind
+    result: RunResult
+    failed_step: BuildStep | None = None
+    error: BuildError | None = None
+    revision: RunRevision | None = None
+    version: VersionState | None = None
+
+
 class BuildView(BaseModel):
-    """建课状态. The last three are for the course chat, not the page."""
+    """建课状态. run_id / kind: the run going on, or the latest one when
+    nothing is running; runs: every run, oldest first (empty for a build
+    from before runs were recorded). The last three are for the course chat,
+    not the page."""
 
     course_id: uuid.UUID
     conversation_id: uuid.UUID | None  # the conversation it was handed over from
@@ -201,6 +272,9 @@ class BuildView(BaseModel):
     status: BuildStatus
     error: BuildError | None
     updated_at: datetime
+    run_id: uuid.UUID | None = None
+    kind: RunKind | None = None
+    runs: list[BuildRun] = Field(default_factory=list)
     revisions_done: int = 0
     # The words of the revision not dealt with yet (being made, or failed).
     revision_request: str | None = None
@@ -208,14 +282,21 @@ class BuildView(BaseModel):
     closing_owed: bool = False
 
 
+# none: no dates (不排期, or no syllabus yet). preview: not placed yet; the
+# dates are computed for today, nothing written. placed: in the schedule.
+Placement = Literal["none", "preview", "placed"]
+
+
 class ScheduleView(BaseModel):
-    """这门课的日程: the plan as the page sent it (None = 不排期), the period
-    fixed when it was placed, and each lesson's day in the schedule."""
+    """这门课的日程: the plan as the page sent it (None = 不排期), the
+    period, and each lesson's day — as placed into the schedule, or, before
+    the course is confirmed, as placing it today would give (`placement`)."""
 
     plan: ScheduleChoice | None
-    period_start: date | None  # 开始日; None until placed
-    period_end: date | None  # 结束日; None until placed, and for 不限
-    lessons: list[LessonDate]  # finished ones included; empty until placed
+    placement: Placement
+    period_start: date | None  # 开始日; None when placement is none
+    period_end: date | None  # 结束日; None when placement is none, and for 不限
+    lessons: list[LessonDate]  # finished ones included; empty when placement is none
 
 
 # ---------- the AI's answers ----------

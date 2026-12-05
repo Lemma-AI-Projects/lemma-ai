@@ -1,6 +1,7 @@
 """The course chat at review, the pure parts: the SOP split by stage, what
 the 系统通知 and the progress say, and the two tools (state in memory)."""
 
+import uuid
 from typing import Any
 
 import pytest
@@ -141,16 +142,28 @@ async def test_a_silent_failed_closing_still_says_where_it_stopped() -> None:
         ccs.decision_fallback_text("retry")
 
 
-async def test_revising_hands_over_the_users_words_verbatim() -> None:
-    started: list[str] = []
+RUN_CARD = {"type": "course_build", "courseId": "c-1", "runId": "r-2", "kind": "revise"}
 
-    async def start(words: str) -> str | None:
+
+def starting(started: list[str], outcome: dict[str, Any] | str = RUN_CARD) -> Any:
+    """revise_course's start: notes the words; the run's course card when it
+    started, or the code of why it did not."""
+
+    async def start(words: str) -> dict[str, Any] | str:
         started.append(words)
-        return None
+        return outcome
 
-    result = await call(ccs.revise_handler(words="自由落体那部分先不要，开学不讲", done=0, start=start))
+    return start
+
+
+async def test_revising_hands_over_the_users_words_verbatim_and_sends_the_runs_card() -> None:
+    started: list[str] = []
+    ctx = TurnToolContext()
+    result = await call(ccs.revise_handler(ctx, words="自由落体那部分先不要，开学不讲", done=0, start=starting(started)))
     assert result.response["status"] == "started" and started == ["自由落体那部分先不要，开学不讲"]
-    assert result.card is None and not result.end_turn
+    # The course card of the revision's run: the turn's one card; the model speaks after it.
+    assert result.card == RUN_CARD and ctx.card_emitted and not result.end_turn
+    assert result.fallback_text == ccs.REVISION_STARTED_TEXT
 
 
 @pytest.mark.parametrize(
@@ -163,29 +176,33 @@ async def test_revising_hands_over_the_users_words_verbatim() -> None:
 )
 async def test_revising_is_refused_without_words_past_the_length_or_the_limit(words: str | None, done: int, says: str) -> None:
     started: list[str] = []
-
-    async def start(text: str) -> str | None:
-        started.append(text)
-        return None
-
-    result = await call(ccs.revise_handler(words=words, done=done, start=start))
+    result = await call(ccs.revise_handler(TurnToolContext(), words=words, done=done, start=starting(started)))
     assert result.response["status"] == "rejected" and says in result.response["instruction"] and started == []
 
 
-async def test_a_revision_that_could_not_start_says_so() -> None:
-    async def busy(text: str) -> str | None:
-        return "resource_busy"
+async def test_revising_is_refused_before_it_starts_on_a_turn_that_already_has_a_card() -> None:
+    started: list[str] = []
+    result = await call(ccs.revise_handler(TurnToolContext(card_emitted=True), words="改一下标题", done=0, start=starting(started)))
+    assert result.response["status"] == "rejected" and "修改没有开始" in result.response["instruction"]
+    assert started == [] and result.card is None
 
-    result = await call(ccs.revise_handler(words="改一下", done=0, start=busy))
+
+async def test_a_revision_that_could_not_start_says_so() -> None:
+    ctx = TurnToolContext()
+    result = await call(ccs.revise_handler(ctx, words="改一下", done=0, start=starting([], "resource_busy")))
     assert result.response["status"] == "error" and "resource_busy" in result.response["instruction"]
+    assert result.card is None and not ctx.card_emitted
+
+
+def test_the_course_card_names_its_run_and_kind() -> None:
+    course, run = uuid.uuid4(), uuid.uuid4()
+    assert ccs.course_card(course, run_id=run, kind="retry") == {"type": "course_build", "courseId": str(course), "runId": str(run), "kind": "retry"}
+    assert ccs.course_card(course, run_id=None, kind=None) == {"type": "course_build", "courseId": str(course), "runId": None, "kind": None}
 
 
 def test_revise_course_is_only_bound_at_review_on_a_turn_with_the_users_own_words() -> None:
-    async def start(text: str) -> str | None:
-        return None
-
     def names(**kwargs: Any) -> list[str]:
-        return [b.spec.name for b in ccs.review_tools(TurnToolContext(), start=start, outline=None, done=0, **kwargs)]
+        return [b.spec.name for b in ccs.review_tools(TurnToolContext(), start=starting([]), outline=None, done=0, **kwargs)]
 
     assert names(kind="review", words="改标题") == ["ask_course_decision", "revise_course"]
     assert names(kind="review", words=None) == ["ask_course_decision"]

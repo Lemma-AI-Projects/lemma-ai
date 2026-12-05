@@ -276,19 +276,23 @@ def _review_closing(row: store.BuildRow, run_id: uuid.UUID) -> Closing:
         course_id=row.course_id,
         user_id=row.user_id,
         conversation_id=row.conversation_id,
+        run_id=run_id,
         event=event,
         revisions_done=revisions_done(row.revisions),
         revision=revision,
     )
 
 
-def _failed_closing(row: store.BuildRow, step: BuildStep, code: str, *, has_map: bool) -> Closing:
+def _failed_closing(
+    row: store.BuildRow, run_id: uuid.UUID, step: BuildStep, code: str, *, has_map: bool
+) -> Closing:
     assert row.conversation_id is not None
     revising = step == "revise"
     return Closing(
         course_id=row.course_id,
         user_id=row.user_id,
         conversation_id=row.conversation_id,
+        run_id=run_id,
         event="revise_failed" if revising else "failed",
         revisions_done=revisions_done(row.revisions),
         step=step,
@@ -387,7 +391,7 @@ async def _fail(
         if close is not None and _owes(row, run_id):
             course = await course_library.get_course(db, user_id=row.user_id, course_id=course_id)
             has_map = course is not None and course.counts.points > 0
-            closing = _failed_closing(row, step, refused.code, has_map=has_map)
+            closing = _failed_closing(row, run_id, step, refused.code, has_map=has_map)
             await store.renew_lease(db, course_id=course_id, lease_s=CLOSING_LEASE_S)
     write = await close(closing) if close is not None and closing is not None else None
     return "failed" if await _end(course_id, run_id, write, failed=refused) else "fenced"
@@ -449,7 +453,7 @@ async def close_run(course_id: uuid.UUID, run_id: uuid.UUID, *, code: str | None
             if failed is None:
                 closing = _review_closing(row, run_id)
             else:
-                closing = _failed_closing(row, step, failed.code, has_map=course.counts.points > 0)
+                closing = _failed_closing(row, run_id, step, failed.code, has_map=course.counts.points > 0)
             await store.renew_lease(db, course_id=course_id, lease_s=CLOSING_LEASE_S)
     write = await close(closing) if closing is not None else None
     if not await _end(course_id, run_id, write, failed=failed):

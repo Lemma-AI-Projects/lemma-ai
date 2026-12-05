@@ -82,6 +82,7 @@ def test_schedule_view_on_the_wire() -> None:
     lesson = uuid.uuid4()
     view = ScheduleView(
         plan=ScheduleChoice(weekdays=[0, 2], period="date", end_date="2026-12-31"),
+        placement="preview",
         period_start=date(2026, 12, 1),
         period_end=date(2026, 12, 31),
         lessons=[LessonDate(lesson_id=lesson, number=1, planned_date=date(2026, 12, 2), status="todo")],
@@ -89,13 +90,15 @@ def test_schedule_view_on_the_wire() -> None:
     wire = CourseScheduleOut.model_validate(view.model_dump()).model_dump(mode="json", by_alias=True)
     assert wire == {
         "plan": {"weekdays": [0, 2], "period": "date", "endDate": "2026-12-31"},
+        "placement": "preview",
         "periodStart": "2026-12-01",
         "periodEnd": "2026-12-31",
         "lessons": [{"lessonId": str(lesson), "number": 1, "plannedDate": "2026-12-02", "status": "todo"}],
     }
-    empty = ScheduleView(plan=None, period_start=None, period_end=None, lessons=[])
+    empty = ScheduleView(plan=None, placement="none", period_start=None, period_end=None, lessons=[])
     assert CourseScheduleOut.model_validate(empty.model_dump()).model_dump(by_alias=True) == {
         "plan": None,
+        "placement": "none",
         "periodStart": None,
         "periodEnd": None,
         "lessons": [],

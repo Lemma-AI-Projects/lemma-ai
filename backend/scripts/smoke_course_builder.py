@@ -328,6 +328,7 @@ class Chat:
         self.client = client
         self.created = created_conversations
         self.id: uuid.UUID | None = None
+        self.last: list[tuple[str, dict[str, Any]]] = []  # the last 200 response's events
 
     async def send(self, body: dict[str, Any]) -> tuple[int, list[tuple[str, dict[str, Any]]], Any]:
         if self.id is not None:
@@ -339,7 +340,8 @@ class Chat:
         if self.id is None:
             self.id = uuid.UUID(response.headers["X-Conversation-Id"])
             self.created.append(self.id)
-        return 200, frames(response.text), None
+        self.last = frames(response.text)
+        return 200, self.last, None
 
     async def type(self, content: str, **extra: Any) -> tuple[int, list[tuple[str, dict[str, Any]]], Any]:
         return await self.send({"messages": [{"role": "user", "content": content}], **extra})
@@ -496,6 +498,46 @@ async def expire_lease(course_id: uuid.UUID) -> None:
     async with AsyncSessionLocal() as db:
         await db.execute(update(CourseBuild).where(CourseBuild.course_id == course_id).values(lease_until=func.now() - text("interval '1 second'")))
         await db.commit()
+
+
+async def build_of(client: AsyncClient, course_id: uuid.UUID) -> dict[str, Any]:
+    return (await client.get(f"/api/v1/courses/{course_id}/build")).json()
+
+
+def runs_of(build: dict[str, Any]) -> list[tuple[str, str]]:
+    """(kind, result) of every run, oldest first."""
+    return [(run["kind"], run["result"]) for run in build["runs"]]
+
+
+def versions_of(build: dict[str, Any]) -> list[str | None]:
+    """Where the version each run produced stands (None: the run left none)."""
+    return [run["version"] for run in build["runs"]]
+
+
+async def schedule_of(client: AsyncClient, course_id: uuid.UUID) -> dict[str, Any]:
+    return (await client.get(f"/api/v1/courses/{course_id}/schedule")).json()
+
+
+def days_of(view: dict[str, Any]) -> list[tuple[str, str]]:
+    """(lesson id, day) of every lesson of a schedule view."""
+    return [(lesson["lessonId"], lesson["plannedDate"]) for lesson in view["lessons"]]
+
+
+async def course_events(client: AsyncClient, conversation_id: uuid.UUID) -> list[tuple[str, str | None]]:
+    """(event, where its run's version stands) of the conversation's 系统通知, as GET messages gives them."""
+    listed = (await client.get(f"/api/v1/conversations/{conversation_id}/messages")).json()
+    return [(m["tool"]["event"], (m["tool"]["run"] or {}).get("version")) for m in listed if m["tool"] and m["tool"]["type"] == "course_event"]
+
+
+async def course_cards(client: AsyncClient, conversation_id: uuid.UUID) -> list[dict[str, Any]]:
+    """The conversation's course cards as GET messages gives them, in order."""
+    listed = (await client.get(f"/api/v1/conversations/{conversation_id}/messages")).json()
+    return [m["tool"] for m in listed if m["tool"] and m["tool"]["type"] == "course_build"]
+
+
+def is_run_card(card: dict[str, Any], course_id: uuid.UUID, build: dict[str, Any], kind: str) -> bool:
+    """A course card for the build's current run, of this kind, as it is sent."""
+    return card == {"type": "course_build", "courseId": str(course_id), "runId": build["runId"], "kind": kind} and build["kind"] == kind
 
 
 def chat_for(client: AsyncClient, conversations: list[uuid.UUID], conversation_id: uuid.UUID) -> "Chat":
@@ -665,7 +707,9 @@ async def xiao_lin(client: AsyncClient, fake: FakeAI, user_id: uuid.UUID, create
     card = card_of(stream)
     course_id = uuid.UUID(card["courseId"])
     created.append(course_id)
-    check(card["type"] == "course_build", "the course card")
+    first_build = await build_of(client, course_id)
+    check(is_run_card(card, course_id, first_build, "build"), f"the course card: this course, the run just started, kind build ({card})")
+    check(runs_of(first_build) == [("build", "running")] and first_build["runs"][0]["runId"] == card["runId"], f"GET build: one run, running ({first_build['runs']})")
     check(len(LAUNCH.queued) == 1, "one run launched after the commit")
     info = await course_info(user_id, course_id)
     check(info.original_request == LIN_WORDS and info.volume == "medium", "the course: 原话 and volume")
@@ -678,7 +722,7 @@ async def xiao_lin(client: AsyncClient, fake: FakeAI, user_id: uuid.UUID, create
     row = await build_row(course_id)
     check(row.conversation_id == chat.id and row.run_status == "running", "build record: running, linked to the conversation")
     view = (await client.get(f"/api/v1/courses/{course_id}/schedule")).json()
-    check(view == {"plan": WORKDAYS_1M, "periodStart": None, "periodEnd": None, "lessons": []}, "the schedule plan as the home page sent it")
+    check(view == {"plan": WORKDAYS_1M, "placement": "none", "periodStart": None, "periodEnd": None, "lessons": []}, "the schedule plan as the home page sent it; no syllabus yet, so no dates")
     build = (await client.get(f"/api/v1/courses/{course_id}/build")).json()
     check((build["step"], build["status"], build["conversationId"]) == ("draw_map", "running", str(chat.id)), f"GET build: draw_map, running ({build['step']}, {build['status']})")
     listed = await client.get(f"/api/v1/conversations/{chat.id}/messages")
@@ -725,7 +769,7 @@ async def xiao_lin(client: AsyncClient, fake: FakeAI, user_id: uuid.UUID, create
     system, answer = (await messages_of(chat.id))[-2:]
     check(
         system.role == "system"
-        and system.tool_json == {"type": "course_event", "courseId": str(course_id), "event": "ready"}
+        and system.tool_json == {"type": "course_event", "courseId": str(course_id), "event": "ready", "runId": first_build["runId"]}
         and system.content_text.startswith("【系统通知】")
         and "    第 7 课「自由落体」" in system.content_text,
         "the 系统通知: ready, with every lesson's title",
@@ -739,6 +783,19 @@ async def xiao_lin(client: AsyncClient, fake: FakeAI, user_id: uuid.UUID, create
     check(record.run_status == "idle" and record.closed_run_id is not None, "the run ended, its closing written")
     build = (await client.get(f"/api/v1/courses/{course_id}/build")).json()
     check((build["step"], build["status"]) == ("review", "waiting_user") and not LAUNCH_CLOSE.queued, "GET build: review, waiting_user; nothing owed")
+    check(versions_of(build) == ["awaiting_confirmation"] and await course_events(client, chat.id) == [("ready", "awaiting_confirmation")], "the version this run produced awaits confirmation, in GET build and on its 系统通知 in GET messages")
+    previewed = await schedule_of(client, course_id)
+    preview_days = [date.fromisoformat(day) for _, day in days_of(previewed)]
+    check(
+        previewed["placement"] == "preview" and len(preview_days) == 7 and all(x["status"] == "todo" for x in previewed["lessons"]) and [x["number"] for x in previewed["lessons"]] == list(range(1, 8)),
+        f"GET schedule before confirming: a preview, a day for each of the 7 lessons ({[day.isoformat() for day in preview_days]})",
+    )
+    preview_start = date.fromisoformat(previewed["periodStart"])
+    check(
+        previewed["periodEnd"] == (preview_start + timedelta(days=29)).isoformat() and preview_days == sorted(preview_days) and all(day >= preview_start and day.weekday() < 5 for day in preview_days),
+        "the previewed period starts today and lasts 1 个月; the days are study weekdays in lesson order",
+    )
+    check(await course_tasks(user_id, course_id) == 0 and await schedule_of(client, course_id) == previewed, "nothing was written: no task, and asking again gives the same")
     instructions = fake.instructions(since)
     check("【现在：课程生成好了，等用户过目】" in instructions and "还没有改过，最多可以改 5 次" in instructions, "the closing turn: the review part of the SOP, the progress")
     check(fake.prompt(since) == system.content_text, "the 系统通知 is the closing turn's message in the user's place")
@@ -778,12 +835,20 @@ async def xiao_lin(client: AsyncClient, fake: FakeAI, user_id: uuid.UUID, create
     check(not fake.tool_returns(since) and "ask_course_decision" not in fake.tool_names(since), "no tool called; no decision tool bound")
     build = (await client.get(f"/api/v1/courses/{course_id}/build")).json()
     check((build["step"], build["status"]) == ("done", "done"), "the build: done")
-    check(set(build) == {"courseId", "conversationId", "step", "status", "error", "updatedAt"}, "the build view's fields")
+    check(set(build) == {"courseId", "conversationId", "step", "status", "error", "updatedAt", "runId", "kind", "runs"}, "the build view's fields")
+    check(runs_of(build) == [("build", "succeeded")] and build["runs"][0] == {"runId": build["runId"], "kind": "build", "result": "succeeded", "failedStep": None, "error": None, "revision": None, "version": "confirmed"}, f"its one run: build, succeeded; its version confirmed ({build['runs']})")
+    check(await course_events(client, chat.id) == [("ready", "confirmed")], "GET messages: the version's 系统通知 says confirmed")
+    cards = await course_cards(client, chat.id)
+    check(len(cards) == 1 and cards[0]["run"] == build["runs"][0], "GET messages: the course card carries its run")
     check(await course_tasks(user_id, course_id) == 7, "7 tasks in the schedule")
     days = await task_days(user_id, course_id)
     view = (await client.get(f"/api/v1/courses/{course_id}/schedule")).json()
     start_day = date.fromisoformat(view["periodStart"])
     check([x["plannedDate"] for x in view["lessons"]] == days and view["periodEnd"] == (start_day + timedelta(days=29)).isoformat(), "GET schedule: the tasks' days; 1 个月 = 30 days")
+    check(
+        view["placement"] == "placed" and days_of(view) == days_of(previewed) and (view["periodStart"], view["periodEnd"]) == (previewed["periodStart"], previewed["periodEnd"]),
+        f"confirmed on the same day: placed on exactly the previewed days, the same period ({[day for _, day in days_of(view)]})",
+    )
     status, _, body = await chat.answer(card, ["确认，就按这一版"])
     check((status, (body or {}).get("detail")) == (409, "questionnaire_closed") and await task_days(user_id, course_id) == days, "answering it again: 409, the same 7 tasks")
     for path in ("confirm", "retry"):
@@ -841,7 +906,7 @@ async def first_turn_and_stop(client: AsyncClient, fake: FakeAI, user_id: uuid.U
     assert course_id is not None
     created.append(course_id)
     message = await last_assistant(chat.id)
-    check(message.content_text == "课程开始生成了，进度看下面的课程卡片。" and message.tool_json == {"type": "course_build", "courseId": str(course_id)}, "written with the fallback sentence and the course card")
+    check(message.content_text == "课程开始生成了，进度看下面的课程卡片。" and is_run_card(message.tool_json or {}, course_id, await build_of(client, course_id), "build"), "written with the fallback sentence and the course card")
     log = message.tool_log_json or {}
     check(
         message.raw_parts_json is None and [c["tool"] for c in log.get("calls", [])] == ["write_course_slots", "start_course_generation"] and log.get("silent") is True,
@@ -855,7 +920,7 @@ async def first_turn_and_stop(client: AsyncClient, fake: FakeAI, user_id: uuid.U
     info = await course_info(user_id, course_id)
     check(info.volume == "medium", "the course's volume")
     view = (await client.get(f"/api/v1/courses/{course_id}/schedule")).json()
-    check(view == {"plan": None, "periodStart": None, "periodEnd": None, "lessons": []}, "不排期: no plan")
+    check(view == {"plan": None, "placement": "none", "periodStart": None, "periodEnd": None, "lessons": []}, "不排期: no plan, no dates")
     LAUNCH.queued.clear()
     return course_id
 
@@ -1053,10 +1118,18 @@ async def failures(client: AsyncClient, fake: FakeAI, user_id: uuid.UUID, conver
     check("【现在：生成或修改没有成功】" in fake.instructions(since) and not {"read_course_outline", "revise_course"} & fake.tool_names(since), "the closing turn: the failed part of the SOP; no outline, no revision")
 
     section("再试一次 in the questionnaire: a run starts before the turn; an AI call fails; again, through to review")
+    closed_run = build["runId"]
+    check(runs_of(build) == [("build", "failed")] and build["runs"][0]["failedStep"] == "draw_map" and build["runs"][0]["error"]["code"] == "stalled", f"its run: build, failed at draw_map, stalled ({build['runs']})")
     since = await try_again(chat_b, fake)
     check(len(LAUNCH.queued) == 1 and "用户刚在问卷里选了「再试一次」，系统已经重新开始" in fake.instructions(since), "a new run started before the turn; the turn was told")
     build = (await client.get(f"/api/v1/courses/{course_b}/build")).json()
     check(build["status"] == "running" and build["error"] is None, "running, error cleared")
+    check(
+        events(chat_b.last) == ["tool", "delta", "usage", "done"] and is_run_card(card_of(chat_b.last), course_b, build, "retry") and build["runId"] != closed_run,
+        f"the program sent the course card of the new run first, kind retry ({events(chat_b.last)})",
+    )
+    check(runs_of(build) == [("build", "failed"), ("retry", "running")] and build["runs"][1]["revision"] is None, f"GET build: the failed run, then the retry running ({runs_of(build)})")
+    check((await last_assistant(chat_b.id)).tool_json == card_of(chat_b.last), "the card is kept on the turn's answer")
     fake.answer(AIUseCase.COURSE_MAP_DRAW, ModelHTTPError(status_code=400, model_name="fake", body="bad request"))
     fake.say(closing("没生成成，停在画知识地图这一步。"))
     check(await LAUNCH.drain() == ["failed"], "the run fails")
@@ -1067,6 +1140,14 @@ async def failures(client: AsyncClient, fake: FakeAI, user_id: uuid.UUID, conver
     queue_map_and_syllabus(fake)
     fake.say(closing())
     check(await LAUNCH.drain() == ["review"], "after 再试一次: through to review, closed")
+    build = await build_of(client, course_b)
+    check(runs_of(build) == [("build", "failed"), ("retry", "failed"), ("retry", "succeeded")], f"three runs: the build and the first retry failed, the second succeeded ({runs_of(build)})")
+    check([run["error"] and run["error"]["code"] for run in build["runs"]] == ["stalled", "ai_provider_error", None], "each failed run keeps its own reason")
+    cards = await course_cards(client, chat_b.id)
+    check(
+        [(c["kind"], c["run"]["result"]) for c in cards] == [("build", "failed"), ("retry", "failed"), ("retry", "succeeded")] and [c["runId"] for c in cards] == [run["runId"] for run in build["runs"]],
+        "GET messages: three course cards, each with its own run; the old ones stay on their result",
+    )
 
     section("check failed after every redo")
     chat_c = chat_for(client, conversations, (await build_row(course_c)).conversation_id)
@@ -1219,6 +1300,15 @@ async def schedule_lock_cases(client: AsyncClient, fake: FakeAI, user_id: uuid.U
     before = len(await messages_of(chat_c.id))
     async with HeldScheduleLock(user_id):
         started = time.monotonic()
+        response = await client.get(f"/api/v1/courses/{course_c}/schedule")
+        took = time.monotonic() - started
+    preview_c = response.json()
+    check(
+        response.status_code == 200 and preview_c["placement"] == "preview" and len(preview_c["lessons"]) == 7,
+        f"the preview while someone holds the schedule lock: answered, it takes no lock ({response.status_code}, {took:.1f}s)",
+    )
+    async with HeldScheduleLock(user_id):
+        started = time.monotonic()
         status, _, body = await chat_c.answer(card, ["确认，就按这一版"])
         waited = time.monotonic() - started
     check((status, (body or {}).get("detail")) == (409, "resource_busy"), f"answered 确认: 409 resource_busy after {waited:.1f}s")
@@ -1232,6 +1322,11 @@ async def schedule_lock_cases(client: AsyncClient, fake: FakeAI, user_id: uuid.U
     check(status == 200 and (await course_info(user_id, course_c)).confirmed_at is not None, "answered again: confirmed")
     tasks = await course_tasks(user_id, course_c)
     check(tasks > 0, f"placed into the schedule ({tasks} tasks)")
+    placed_c = await schedule_of(client, course_c)
+    check(
+        placed_c["placement"] == "placed" and days_of(placed_c) == days_of(preview_c) and (placed_c["periodStart"], placed_c["periodEnd"]) == (preview_c["periodStart"], preview_c["periodEnd"]),
+        f"with another course's tasks already in the schedule: placed on exactly the previewed days ({[day for _, day in days_of(placed_c)]})",
+    )
 
     section("不排期: confirming in the questionnaire is done at once")
     chat_b = chat_for(client, conversations, (await build_row(course_b)).conversation_id)
@@ -1305,6 +1400,7 @@ async def revisions(client: AsyncClient, fake: FakeAI, user_id: uuid.UUID, creat
     course_id = await built_course(chat, fake, user_id, created)
     assert chat.id is not None
     words = "把「速度与时间」和「位移与时间」两节合成一节课。"
+    check(versions_of(await build_of(client, course_id)) == ["awaiting_confirmation"], "the built version awaits confirmation")
     seen: list[Any] = []
 
     async def record_now() -> None:
@@ -1322,9 +1418,17 @@ async def revisions(client: AsyncClient, fake: FakeAI, user_id: uuid.UUID, creat
         record.run_status == "running" and (request.get("words"), request.get("source"), request.get("outcome")) == (words, "questionnaire", None),
         f"the request is his sentence verbatim, from the questionnaire; a run started ({request})",
     )
-    check(status == 200 and len(LAUNCH.queued) == 1 and not card_of(stream), "launched; no questionnaire this turn")
     build = (await client.get(f"/api/v1/courses/{course_id}/build")).json()
     check((build["step"], build["status"]) == ("revise", "running"), "GET build: revise, running")
+    check(
+        status == 200 and len(LAUNCH.queued) == 1 and events(stream) == ["tool", "delta", "usage", "done"] and is_run_card(card_of(stream), course_id, build, "revise"),
+        f"launched; revise_course sent the course card of the revision's run, kind revise; no questionnaire ({events(stream)})",
+    )
+    check(
+        runs_of(build) == [("build", "succeeded"), ("revise", "running")] and build["runs"][1]["revision"] == {"words": words, "changes": [], "unmet": []},
+        f"GET build: the build succeeded, the revision running with his words ({runs_of(build)})",
+    )
+    check(versions_of(build) == ["on_hold", None] and await course_events(client, chat.id) == [("ready", "on_hold")], "while it is being revised the built version is on hold")
 
     section("the revision runs: the syllabus replaced, the request in the requirements, the closing says what changed")
     fake.answer(AIUseCase.COURSE_REVISE, merged_lessons())
@@ -1333,11 +1437,23 @@ async def revisions(client: AsyncClient, fake: FakeAI, user_id: uuid.UUID, creat
     info = await course_info(user_id, course_id)
     check((info.counts.points, info.counts.lessons) == (16, 6), f"16 points, 6 lessons ({info.counts})")
     check((await pairs_of(user_id, course_id))[-1] == ("修改意见（第 1 次）", words), "the request is the last qa pair: 修改意见（第 1 次）")
+    build = await build_of(client, course_id)
+    revised = build["runs"][-1]
+    check(
+        runs_of(build) == [("build", "succeeded"), ("revise", "succeeded")] and "课数：7 节变成 6 节。" in revised["revision"]["changes"] and revised["revision"]["unmet"] == [],
+        f"GET build: the revision succeeded, with what changed as sentences ({revised['revision']})",
+    )
+    check(not any(line.startswith("- ") for line in revised["revision"]["changes"]), "the sentences carry no list marks")
+    check(versions_of(build) == ["superseded", "awaiting_confirmation"], f"the old version is superseded, the new one awaits confirmation ({versions_of(build)})")
+    check(await course_events(client, chat.id) == [("ready", "superseded"), ("revised", "awaiting_confirmation")], "GET messages: each version's 系统通知 carries where it stands")
+    preview = await schedule_of(client, course_id)
+    check(preview["placement"] == "preview" and len(preview["lessons"]) == 6, "the preview is of the version now: 6 lessons")
     request = (await build_record(course_id)).revisions_json[-1]
     check((request["outcome"], request["number"]) == ("revised", 1) and "课数：7 节变成 6 节" in request["diff"], "dealt with: revised, the 1st, with what changed")
     system, answer = (await messages_of(chat.id))[-2:]
     check(
         system.tool_json["event"] == "revised"
+        and system.tool_json["runId"] == build["runId"]
         and "这是第 1 次修改，还可以改 4 次" in system.content_text
         and f"用户的修改意见（原文）：{words}" in system.content_text
         and "- 课数：7 节变成 6 节。" in system.content_text
@@ -1370,8 +1486,12 @@ async def revisions(client: AsyncClient, fake: FakeAI, user_id: uuid.UUID, creat
         "his words and the fallback sentence are in the conversation",
     )
     check(
-        [(c["tool"], c["result"]["status"]) for c in log.get("calls", [])] == [("revise_course", "started")] and log.get("silent") is True and messages[-1].tool_json is None,
-        "with the tool record of the revision started; kept as not the model's words; no card",
+        [(c["tool"], c["result"]["status"]) for c in log.get("calls", [])] == [("revise_course", "started")] and log.get("silent") is True,
+        "with the tool record of the revision started; kept as not the model's words",
+    )
+    check(
+        events(stream) == ["tool", "delta", "done"] and is_run_card(messages[-1].tool_json or {}, course_id, await build_of(client, course_id), "revise") and card_of(stream) == messages[-1].tool_json,
+        f"and the course card of the revision's run, sent before the model failed ({events(stream)})",
     )
     request = (await build_record(course_id)).revisions_json[-1]
     check((request["words"], request["source"]) == (words2, "typed"), "the request: the whole typed message")
@@ -1381,6 +1501,7 @@ async def revisions(client: AsyncClient, fake: FakeAI, user_id: uuid.UUID, creat
     build = (await client.get(f"/api/v1/courses/{course_id}/build")).json()
     # A 503 is the timeout class (transient).
     check((build["step"], build["status"], build["error"]["code"]) == ("revise", "failed", "ai_timeout"), f"GET build: revise, failed, ai_timeout ({build['error']})")
+    check(versions_of(build) == ["superseded", "on_hold", None], f"a revision failed and not decided: the version it was about is on hold ({versions_of(build)})")
     check(await titles(user_id, course_id) == before_titles and (await course_info(user_id, course_id)).counts.points == 16, "the map and the syllabus are as they were")
     system, answer = (await messages_of(chat.id))[-2:]
     check(system.tool_json["event"] == "revise_failed" and "课程还是上一版" in system.content_text and kind_of(answer) == "revise_failed", "the closing: revise_failed, with its questionnaire")
@@ -1388,9 +1509,17 @@ async def revisions(client: AsyncClient, fake: FakeAI, user_id: uuid.UUID, creat
     before = len(await messages_of(chat.id))
     fake.say(BROKEN)
     status, stream, _ = await chat.answer(await last_card(chat.id), ["再试一次"])
-    check(status == 200 and events(stream) == ["delta", "done"] and stream[0][1]["text"] == "已经重新开始修改。", f"the model failed after 再试一次 was carried out: the fallback sentence (修改, not 生成), then done ({events(stream)})")
+    build = await build_of(client, course_id)
+    check(
+        status == 200 and events(stream) == ["tool", "delta", "done"] and stream[1][1]["text"] == "已经重新开始修改。" and is_run_card(card_of(stream), course_id, build, "retry"),
+        f"the model failed after 再试一次 was carried out: the retry's course card, the fallback sentence (修改, not 生成), then done ({events(stream)})",
+    )
+    check(
+        runs_of(build)[-2:] == [("revise", "failed"), ("retry", "running")] and build["runs"][-2]["failedStep"] == "revise" and [run["revision"]["words"] for run in build["runs"][-2:]] == [words2, words2],
+        f"GET build: the revision failed at revise, its retry running, both with the same words ({runs_of(build)})",
+    )
     messages = await messages_of(chat.id)
-    check(len(messages) == before + 2 and messages[-2].content_text.endswith("回答：再试一次") and messages[-1].content_text == "已经重新开始修改。", "the answer and the fallback sentence are written")
+    check(len(messages) == before + 2 and messages[-2].content_text.endswith("回答：再试一次") and messages[-1].content_text == "已经重新开始修改。" and messages[-1].tool_json == card_of(stream), "the answer, the fallback sentence and the card are written")
     record = await build_record(course_id)
     check(record.run_status == "running" and len(record.revisions_json) == 2 and record.revisions_json[-1]["words"] == words2, "a run started with the same request")
     fake.answer(AIUseCase.COURSE_REVISE, BROKEN)
@@ -1406,6 +1535,23 @@ async def revisions(client: AsyncClient, fake: FakeAI, user_id: uuid.UUID, creat
     build = (await client.get(f"/api/v1/courses/{course_id}/build")).json()
     record = await build_record(course_id)
     check((build["step"], build["status"]) == ("review", "waiting_user") and record.revisions_json[-1]["outcome"] == "dropped" and not LAUNCH.queued, "back at review; the request dropped")
+    check(
+        runs_of(build) == [("build", "succeeded"), ("revise", "succeeded"), ("revise", "failed"), ("retry", "abandoned")]
+        and (build["runs"][-1]["failedStep"], build["runs"][-1]["error"]["code"]) == ("revise", "ai_timeout")
+        and build["kind"] == "retry",
+        f"GET build: the last failed run is abandoned, the one before it stays failed ({runs_of(build)})",
+    )
+    check(versions_of(build) == ["superseded", "awaiting_confirmation", None, None], f"given up: the version it was about awaits confirmation again ({versions_of(build)})")
+    check(
+        await course_events(client, chat.id) == [("ready", "superseded"), ("revised", "awaiting_confirmation"), ("revise_failed", None), ("revise_failed", None)],
+        "GET messages: the two versions with where they stand; the failed closings carry no version",
+    )
+    cards = await course_cards(client, chat.id)
+    check(
+        [(c["kind"], c["run"]["result"]) for c in cards] == runs_of(build) and [c["runId"] for c in cards] == [run["runId"] for run in build["runs"]],
+        f"GET messages: four course cards, one per run, each on its own result ({[(c['kind'], c['run']['result']) for c in cards]})",
+    )
+    check(cards[1]["run"]["revision"]["words"] == words and cards[2]["run"]["revision"]["words"] == words2 and cards[0]["run"]["revision"] is None, "the revising runs carry their own request")
     check(kind_of(await last_assistant(chat.id)) == "review", "the review questionnaire")
 
     section("a revision that changes nothing: nothing written, not counted; the closing's model fails and a fallback is written")
@@ -1418,6 +1564,13 @@ async def revisions(client: AsyncClient, fake: FakeAI, user_id: uuid.UUID, creat
     check(await LAUNCH.drain() == ["review"], "the run: unchanged, then review")
     record = await build_record(course_id)
     check(record.revisions_json[-1]["outcome"] == "unchanged" and record.revisions_json[-1]["number"] is None, "dealt with: unchanged, not numbered")
+    build = await build_of(client, course_id)
+    check(
+        runs_of(build)[-1] == ("revise", "unchanged") and build["runs"][-1]["revision"]["changes"] == [] and build["runs"][-1]["revision"]["unmet"] == [unmet] and build["status"] == "waiting_user",
+        f"GET build: that run is unchanged, with why ({build['runs'][-1]})",
+    )
+    check(versions_of(build) == ["superseded", "awaiting_confirmation", None, None, None], f"nothing changed: no new version, the same one awaits confirmation again ({versions_of(build)})")
+    check((await course_events(client, chat.id))[-1] == ("unchanged", None), "its 系统通知 carries no version")
     check(await pairs_of(user_id, course_id) == pairs_before and (await course_info(user_id, course_id)).counts.lessons == 6, "nothing written to the course")
     system, answer = (await messages_of(chat.id))[-2:]
     check(system.tool_json["event"] == "unchanged" and "这一次不算在修改次数里，还可以改 4 次" in system.content_text, "the 系统通知: no change, not counted")
@@ -1425,7 +1578,11 @@ async def revisions(client: AsyncClient, fake: FakeAI, user_id: uuid.UUID, creat
     check((answer.tool_log_json or {}).get("silent") is True, "kept as not the model's words")
 
     section("the 6th revision is refused")
-    done = [{"words": f"第 {n} 次", "source": "typed", "at": datetime.now(UTC).isoformat(), "outcome": "revised", "number": n} for n in range(1, 6)]
+    # Four more revisions that changed the course, after the real ones (which the runs point at): five in all.
+    done = [
+        *(await build_record(course_id)).revisions_json,
+        *({"words": f"第 {n} 次", "source": "typed", "at": datetime.now(UTC).isoformat(), "outcome": "revised", "number": n} for n in range(2, 6)),
+    ]
     async with AsyncSessionLocal() as db:
         await db.execute(update(CourseBuild).where(CourseBuild.course_id == course_id).values(revisions_json=done))
         await db.commit()
@@ -1440,6 +1597,8 @@ async def revisions(client: AsyncClient, fake: FakeAI, user_id: uuid.UUID, creat
     status, stream, _ = await chat.answer(await last_card(chat.id), ["确认，就按这一版"])
     check(status == 200 and events(stream) == ["delta", "done"] and stream[0][1]["text"] == "已经确认，课程排进日程了。", f"the fallback sentence, then done ({events(stream)})")
     check((await course_info(user_id, course_id)).confirmed_at is not None and (await last_assistant(chat.id)).content_text == "已经确认，课程排进日程了。", "confirmed; the turn written")
+    build = await build_of(client, course_id)
+    check(versions_of(build) == ["superseded", "confirmed", None, None, None], f"the version that was awaiting is confirmed; the first stays superseded ({versions_of(build)})")
     since = fake.say(["课程已经确认了，改不了。"])
     await chat.type("把标题改口语一点")
     check(not {"revise_course", "ask_course_decision"} & fake.tool_names(since) and not LAUNCH.queued, "after confirming: no revise_course, nothing started")
@@ -1687,6 +1846,7 @@ async def real_review(
     check(bool(record.revisions_json) and record.revisions_json[-1]["words"] == REAL_REVISION, "the course chat called revise_course: the request is his sentence")
     if not record.revisions_json:
         return
+    check(is_run_card(card_of(stream), course_id, await build_of(client, course_id), "revise"), f"the turn carries the course card of the revision's run ({card_of(stream)})")
     started = time.monotonic()
     build = await wait()
     report["revision_seconds"] = round(time.monotonic() - started, 1)
@@ -1704,10 +1864,31 @@ async def real_review(
     check(build["step"] == "review" and (system.tool_json or {}).get("event") in ("revised", "unchanged") and kind_of(answer) == "review", "revised; the closing with the review questionnaire")
     section("real models: 确认 in the questionnaire")
     info = await course_info(user_id, course_id)
+    previewed = await schedule_of(client, course_id)
+    report["versions_before_confirming"] = await course_events(client, chat.id)
+    print(f"     before confirming: {report['versions_before_confirming']}; preview {previewed['placement']}, {[day for _, day in days_of(previewed)]}")
     status, stream, _ = await chat.answer(await last_card(chat.id), ["确认，就按这一版"])
     report["confirm_turn"] = "".join(d.get("text", "") for e, d in stream if e == "delta")
     build = (await client.get(f"/api/v1/courses/{course_id}/build")).json()
+    report["runs"] = build["runs"]
+    cards = await course_cards(client, chat.id)
+    print(f"     runs: {runs_of(build)}; course cards: {[(c['kind'], (c['run'] or {}).get('result')) for c in cards]}")
+    check(
+        [(c["kind"], c["run"]["result"]) for c in cards] == runs_of(build) and runs_of(build)[0] == ("build", "succeeded") and runs_of(build)[-1][0] == "revise",
+        "one course card per run, each with its own result",
+    )
     check(status == 200 and build["step"] == "done", f"confirmed: done ({report['confirm_turn']!r})")
+    placed = await schedule_of(client, course_id)
+    report["schedule"] = {"previewed": previewed, "placed": placed}
+    check(
+        previewed["placement"] == "preview" and placed["placement"] == "placed" and bool(placed["lessons"]) and days_of(placed) == days_of(previewed),
+        "placed on exactly the days previewed before confirming",
+    )
+    report["versions"] = await course_events(client, chat.id)
+    check(
+        [state for _, state in report["versions"] if state is not None][-1] == "confirmed" and versions_of(build).count("confirmed") == 1,
+        f"the last version is confirmed, the ones before it superseded ({report['versions']})",
+    )
     check(await course_tasks(user_id, course_id) == info.counts.lessons, f"{info.counts.lessons} tasks in the schedule")
 
 
@@ -1775,13 +1956,12 @@ async def real_smoke(client: AsyncClient, user_id: uuid.UUID, created: list[uuid
         info = await course_info(user_id, course_id)
         report["qa_pairs"] = [p.model_dump() for p in info.qa_pairs or []]
         section("real models: the build and its closing turn")
-        started = time.monotonic()
-        outcomes = await LAUNCH.drain()
-        report["build_seconds"] = round(time.monotonic() - started, 1)
-        build = (await client.get(f"/api/v1/courses/{course_id}/build")).json()
-        print(f"     run ended: {outcomes} -> {build['step']} / {build['status']} in {report['build_seconds']}s")
-        if build["status"] == "failed":
-            report["failed"] = build
+        build_began = time.monotonic()
+        ended = await LAUNCH.drain()
+        report["build_seconds"] = round(time.monotonic() - build_began, 1)
+        build = await build_of(client, course_id)
+        print(f"     run ended: {ended} -> {build['step']} / {build['status']} in {report['build_seconds']}s")
+        report.update({"failed": build} if build["status"] == "failed" else {})
         check(build["step"] == "review", f"the real build reaches review ({build['step']}, {build['status']}, {build.get('error')})")
         async with AsyncSessionLocal() as db:
             km = await course_library.get_knowledge_map(db, user_id=user_id, course_id=course_id)
@@ -1823,6 +2003,19 @@ async def real_smoke(client: AsyncClient, user_id: uuid.UUID, created: list[uuid
 # ---------- through a local Celery worker ----------
 
 
+async def polled_build(client: AsyncClient, course_id: uuid.UUID) -> dict[str, Any]:
+    """GET build as the page polls it, until nothing is running any more
+    (15 minutes at most)."""
+    began = time.monotonic()
+    while True:
+        polled = await build_of(client, course_id)
+        if polled["status"] != "running" or time.monotonic() - began > 900:
+            break
+        await asyncio.sleep(3)
+    print(f"     polled {time.monotonic() - began:.0f}s -> {polled['step']} / {polled['status']} {polled.get('error')}")
+    return polled
+
+
 async def worker_smoke(client: AsyncClient, user_id: uuid.UUID, created: list[uuid.UUID], conversations: list[uuid.UUID]) -> None:
     from ai import init_ai_runtime, shutdown_ai_runtime  # noqa: PLC0415
 
@@ -1836,26 +2029,21 @@ async def worker_smoke(client: AsyncClient, user_id: uuid.UUID, created: list[uu
             return
         created.append(course_id)
 
+        built_id = course_id
+
         async def polled() -> dict[str, Any]:
-            started = time.monotonic()
-            while True:
-                build = (await client.get(f"/api/v1/courses/{course_id}/build")).json()
-                if build["status"] != "running" or time.monotonic() - started > 900:
-                    break
-                await asyncio.sleep(3)
-            print(f"     polled {time.monotonic() - started:.0f}s -> {build['step']} / {build['status']} {build.get('error')}")
-            return build
+            return await polled_build(client, built_id)
 
         build = await polled()
         check(build["step"] == "review" and build["status"] == "waiting_user", "the worker built it to review and wrote its closing")
         if build["step"] == "review":
             await real_review(client, chat, user_id, course_id, report, wait=polled)
-        async with AsyncSessionLocal() as db:
-            rows = (await db.execute(select(AiUsageLog.use_case, AiUsageLog.success).where(AiUsageLog.course_id == course_id))).all()
-        succeeded = {r.use_case for r in rows if r.success}
+        async with AsyncSessionLocal() as session:
+            ledger = (await session.execute(select(AiUsageLog.use_case, AiUsageLog.success).where(AiUsageLog.course_id == course_id))).all()
+        succeeded = {entry.use_case for entry in ledger if entry.success}
         check(
             {"course_map_draw", "course_syllabus", "course_revise"} <= succeeded,
-            f"ledger rows written by the worker, one use case per builder call: {[(r.use_case, r.success) for r in rows]}",
+            f"ledger rows written by the worker, one use case per builder call: {[(entry.use_case, entry.success) for entry in ledger]}",
         )
         Path("/tmp/course_builder_via_worker.json").write_text(json.dumps(report, ensure_ascii=False, indent=2, default=str), "utf-8")
     finally:

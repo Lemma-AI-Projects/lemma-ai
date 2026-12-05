@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.transaction import limit_lock_wait
 from models.course_build import CourseBuild
-from services.course_builder.types import RevisionRecord, RunState
+from services.course_builder.types import RevisionRecord, RunRecord, RunState
 
 _B = CourseBuild
 _COLUMNS = (
@@ -29,6 +29,7 @@ _COLUMNS = (
     _B.error_code,
     _B.error_problems_json,
     _B.revisions_json,
+    _B.runs_json,
     _B.closed_run_id,
     _B.updated_at,
     func.now().label("now"),
@@ -42,6 +43,7 @@ class BuildRow:
     conversation_id: uuid.UUID | None
     run: RunState
     revisions: list[RevisionRecord]
+    runs: list[RunRecord]
     closed_run_id: uuid.UUID | None
     updated_at: datetime
     now: datetime  # the database's clock at the read
@@ -78,6 +80,7 @@ async def read(
             error_problems=list(row.error_problems_json or []),
         ),
         revisions=[RevisionRecord.model_validate(record) for record in row.revisions_json or []],
+        runs=[RunRecord.model_validate(record) for record in row.runs_json or []],
         closed_run_id=row.closed_run_id,
         updated_at=row.updated_at,
         now=row.now,
@@ -107,6 +110,7 @@ async def insert_running(
     conversation_id: uuid.UUID,
     run_id: uuid.UUID,
     lease_s: float,
+    runs: list[RunRecord],
 ) -> None:
     await db.execute(
         insert(_B).values(
@@ -116,6 +120,7 @@ async def insert_running(
             run_status="running",
             run_id=run_id,
             lease_until=_lease(lease_s),
+            runs_json=_runs_json(runs),
         )
     )
 
@@ -158,6 +163,15 @@ async def set_revisions(db: AsyncSession, *, course_id: uuid.UUID, revisions: li
         .where(_B.course_id == course_id)
         .values(revisions_json=[record.model_dump(mode="json") for record in revisions])
     )
+
+
+def _runs_json(runs: list[RunRecord]) -> list[dict[str, object]]:
+    return [record.model_dump(mode="json") for record in runs]
+
+
+async def set_runs(db: AsyncSession, *, course_id: uuid.UUID, runs: list[RunRecord]) -> None:
+    """The whole list, under the caller's row lock."""
+    await db.execute(update(_B).where(_B.course_id == course_id).values(runs_json=_runs_json(runs)))
 
 
 async def mark_closed(db: AsyncSession, *, course_id: uuid.UUID, run_id: uuid.UUID) -> None:
