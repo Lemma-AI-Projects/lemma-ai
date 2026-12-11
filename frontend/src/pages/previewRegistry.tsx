@@ -8,6 +8,7 @@ import { FreeCourseTuningPreviewPage } from './FreeCourseTuningPreviewPage'
 import { GoalPreviewPage } from './GoalPreviewPage'
 import { InsightPreviewPage } from './InsightPreviewPage'
 import { LearnSpaceGridPreviewPage } from './LearnSpaceGridPreviewPage'
+import { LearnSpaceModesPreviewPage } from './LearnSpaceModesPreviewPage'
 import { LearnSpacesPreviewPage } from './LearnSpacesPreviewPage'
 import { LearnSpaceWorkspacePreviewPage } from './LearnSpaceWorkspacePreviewPage'
 import { OnboardingPreviewPage } from './OnboardingPreviewPage'
@@ -115,6 +116,13 @@ export const PREVIEW_ROUTES: PreviewRoute[] = [
     note: '认识你 → 校准 → 确认；出口接 /preview/user-profile。',
   },
   /* ── 设计与研究评审 ─────────────────────────────────────────────── */
+  {
+    path: '/preview/learn-space-modes',
+    element: <LearnSpaceModesPreviewPage />,
+    label: 'Learn Space · 三模式切换骨架',
+    group: '设计与研究评审',
+    note: '只切 网格 / 画布 / 漫游；内容全占位。?mode=grid|canvas|wandering 可复现。',
+  },
   {
     path: '/preview/insight',
     element: <InsightPreviewPage />,

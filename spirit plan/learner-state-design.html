@@ -1,0 +1,811 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Learner State 设计文档 · Lemma AI</title>
+<style>
+  :root{
+    --ink:#1c1b19; --ink2:#3f3a34; --ink3:#6b655c; --ink4:#8a847b;
+    --bg:#faf8f5; --paper:#fff; --soft:#f2eee8; --rule:#e6e1d8;
+    --accent:#1f3a5f; --teal:#2f6f63; --clay:#b4653f; --gold:#8a6a2f;
+    --shadow:0 1px 2px rgba(28,27,25,.04),0 10px 28px rgba(28,27,25,.05);
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);
+    font-family:"PingFang SC","Microsoft YaHei","Noto Sans SC",-apple-system,sans-serif;
+    font-size:15px;line-height:1.72}
+  a{color:var(--accent);text-decoration:none}
+  a:hover{text-decoration:underline}
+  .wrap{max-width:1180px;margin:0 auto;padding:0 28px}
+  header.hero{padding:64px 0 34px;border-bottom:1px solid var(--rule)}
+  .eyebrow{font-size:11px;letter-spacing:.22em;color:var(--ink4);text-transform:uppercase}
+  h1{font-family:"Source Serif SC","Noto Serif SC",Georgia,serif;font-weight:600;font-size:40px;
+    line-height:1.2;margin:12px 0 10px}
+  h2{font-family:"Source Serif SC",Georgia,serif;font-size:26px;font-weight:600;margin:0 0 8px}
+  h2 .num{color:var(--ink4);font-size:14px;margin-right:10px}
+  h3{font-size:16.5px;margin:22px 0 8px}
+  h4{font-size:14px;margin:16px 0 6px;color:var(--ink2)}
+  p{margin:8px 0;max-width:940px}
+  .lede{font-size:16px;color:var(--ink2);max-width:920px}
+  .sub{font-size:17px;color:var(--ink3);max-width:880px}
+  .meta{margin-top:18px;display:flex;flex-wrap:wrap;gap:8px 24px;font-size:12.5px;color:var(--ink4)}
+  .meta b{color:var(--ink2);font-weight:500}
+  nav.toc{position:sticky;top:0;z-index:20;background:rgba(250,248,245,.95);
+    backdrop-filter:blur(8px);border-bottom:1px solid var(--rule)}
+  nav.toc .wrap{display:flex;gap:6px;overflow-x:auto;padding:9px 28px}
+  nav.toc a{white-space:nowrap;font-size:12.5px;color:var(--ink3);padding:5px 10px;border-radius:999px}
+  nav.toc a:hover{background:var(--soft);color:var(--ink)}
+  main{padding:34px 0 80px}
+  section{padding:30px 0;border-bottom:1px solid var(--rule)}
+  section:last-child{border-bottom:0}
+  table{width:100%;border-collapse:collapse;margin:12px 0;font-size:13px;background:var(--paper)}
+  th,td{text-align:left;padding:9px 11px;border-bottom:1px solid var(--rule);vertical-align:top}
+  th{font-size:11px;letter-spacing:.07em;text-transform:uppercase;color:var(--ink4);
+    font-weight:500;background:#fcfbf9}
+  tr:last-child td{border-bottom:0}
+  tbody tr:hover{background:#fdfcfa}
+  code{font-family:"JetBrains Mono",Consolas,monospace;font-size:.86em;background:var(--soft);padding:1px 5px;border-radius:3px}
+  .grid{display:grid;gap:14px}
+  .g2{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .g3{grid-template-columns:repeat(3,minmax(0,1fr))}
+  @media(max-width:900px){.g2,.g3{grid-template-columns:1fr}}
+  .card{background:var(--paper);border:1px solid var(--rule);border-radius:10px;padding:16px 18px;box-shadow:var(--shadow)}
+  .card h3{margin-top:0}
+  .callout{border-left:3px solid var(--accent);background:var(--paper);padding:12px 16px;margin:14px 0;border-radius:0 8px 8px 0}
+  .callout.warn{border-left-color:var(--clay);background:#fdf7f2}
+  .callout.ok{border-left-color:var(--teal);background:#f4f9f5}
+  .callout p:first-child{margin-top:0}.callout p:last-child{margin-bottom:0}
+  figure{margin:16px 0 22px;background:var(--paper);border:1px solid var(--rule);border-radius:12px;padding:10px}
+  figure svg{width:100%;height:auto;display:block}
+  figcaption{font-size:12.5px;color:var(--ink4);padding:8px 4px 2px}
+  .tag{display:inline-block;font-size:10.5px;padding:2px 7px;border-radius:999px;border:1px solid transparent;font-weight:500;white-space:nowrap}
+  .t-keep{color:#245c46;background:#e9f3ee;border-color:#cfe4d9}
+  .t-add{color:#7a4a22;background:#f8efe6;border-color:#ead6c2}
+  .t-no{color:#8a3a2c;background:#fbeeeb;border-color:#f0d3cc}
+  .t-mod{color:#5c5340;background:#f2efe8;border-color:#e0d9c9}
+  .small{font-size:12.5px;color:var(--ink3)}
+  .footer{color:var(--ink4);font-size:12px;padding:22px 0 46px}
+  @media(max-width:700px){
+    h1{font-size:30px}.wrap{padding:0 16px}
+    table{display:block;overflow-x:auto;white-space:nowrap}
+  }
+</style>
+</head>
+<body>
+
+<header class="hero">
+  <div class="wrap">
+    <div class="eyebrow">Design Doc · Learner State v1</div>
+    <h1>Learner State：从“三值状态”到可校准的证据系统</h1>
+    <p class="sub">Lemma 已经有一个正确的内核：确定性的知识空间状态、A/B/C 证据分级、先修闭包。这份文档不推翻它，而是回答：缺什么、何时加、怎么验证、什么时候不许加。</p>
+    <div class="meta">
+      <span><b>版本</b> v1 · 2026-12-11</span>
+      <span><b>依据</b> 代码审计 + 35 条 arXiv 检索 + 经典文献</span>
+      <span><b>状态</b> 研发准备稿</span>
+      <span><b>结论</b> 先补证据，再谈概率</span>
+    </div>
+  </div>
+</header>
+
+<nav class="toc">
+  <div class="wrap">
+    <a href="#tldr">目标与结论</a>
+    <a href="#method">方法论</a>
+    <a href="#code">代码现状</a>
+    <a href="#lit">文献</a>
+    <a href="#constructs">构念</a>
+    <a href="#evidence">证据</a>
+    <a href="#state">状态表示</a>
+    <a href="#time">时间与复习</a>
+    <a href="#cold">冷启动</a>
+    <a href="#extras">误解/目标/偏好</a>
+    <a href="#eval">评估</a>
+    <a href="#engineering">工程</a>
+    <a href="#roadmap">路线图</a>
+    <a href="#selfcorrect">自我纠错</a>
+    <a href="#risk">风险</a>
+    <a href="#refs">参考文献</a>
+  </div>
+</nav>
+
+<main class="wrap">
+
+<!-- 0 -->
+<section id="tldr">
+  <h2><span class="num">00</span>目标与结论</h2>
+  <p class="lede">Learner State 的难点不是“选一个模型”，而是<strong>在数据不够时拒绝编造，在数据够了以后知道该升级什么</strong>。Lemma 的现有实现已经选对了起点。</p>
+
+  <h3>0.1 产品目标：只服务三个决策</h3>
+  <table>
+    <thead><tr><th style="width:20%">决策</th><th style="width:40%">Learner State 提供什么</th><th>没有它会怎样</th></tr></thead>
+    <tbody>
+      <tr><td><strong>下一步学什么</strong></td><td>每项的三值状态、outer fringe、先修关系、未测项</td><td>只能按目录顺序推，或让 LLM 凭上下文猜</td></tr>
+      <tr><td><strong>何时帮、帮多深</strong></td><td>证据强度、最近一次失败、是否独立完成、提示历史</td><td>帮助要么来得太早，要么直接给到答案</td></tr>
+      <tr><td><strong>复习什么、何时复习</strong></td><td>last_confirmed、陈旧度、依赖数、迁移记录</td><td>学过就忘，或反复练已经会的东西</td></tr>
+    </tbody>
+  </table>
+
+  <div class="callout">
+    <p><strong>目标不是“更准的预测”，而是“更敢做的决定”。</strong>AUC 再高，如果不能支撑这三件事，就不是 Learner State 的成功。</p>
+  </div>
+
+  <h3>0.2 研发目标</h3>
+  <div class="grid g2">
+    <div class="card">
+      <h3>可复现</h3>
+      <p class="small">同一组 items、edges、evidence，任何人重算都得到同一个状态；缓存可丢，结论不变。</p>
+    </div>
+    <div class="card">
+      <h3>可审计</h3>
+      <p class="small">每条状态都能回到具体证据与来源；用户和团队都能问“凭什么”。</p>
+    </div>
+    <div class="card">
+      <h3>可校准</h3>
+      <p class="small">从三值到概率的升级有明确的数据门槛；没通过就停在 L0，不硬上。</p>
+    </div>
+    <div class="card">
+      <h3>可争辩</h3>
+      <p class="small">用户能查看依据、提出异议；异议成为新证据，而不是被系统忽略。</p>
+    </div>
+  </div>
+
+  <h3>0.3 非目标</h3>
+  <table>
+    <thead><tr><th style="width:30%">不做</th><th>原因</th></tr></thead>
+    <tbody>
+      <tr><td>人格、情绪、动机推断</td><td>效度与隐私风险高；v1 只做行为级投入，且仅用于节奏，不用于评价人。</td></tr>
+      <tr><td>跨空间自动迁移</td><td>作用域是隐私与效度承诺；跨域必须显式提升、逐条确认。</td></tr>
+      <tr><td>未校准的概率数字</td><td>“87%”会直接误导教学决策；没有 Brier/ECE 就不出现。</td></tr>
+      <tr><td>端到端序列模型作核心</td><td>冷启动差、不可识别、不可解释；只做挑战者，不做生产内核。</td></tr>
+      <tr><td>高风险分级</td><td>低置信状态不能用于评价、分流或资格判断。</td></tr>
+      <tr><td>单一总分</td><td>一个数字无法驱动任何具体决策，且会掩盖误解与缺口。</td></tr>
+    </tbody>
+  </table>
+
+  <h3>0.4 成功标准</h3>
+  <table>
+    <thead><tr><th style="width:12%">阶段</th><th>通过条件</th><th style="width:24%">不通过时</th></tr></thead>
+    <tbody>
+      <tr><td>P0</td><td>每条状态可追溯到 ≥1 条证据；覆盖率、稀疏度、重复率有真实数字。</td><td>不进入 P1，先补采集。</td></tr>
+      <tr><td>P1</td><td>复习队列可解释；inspector 可查看依据；不打断当前线程。</td><td>缩回只读状态，不加复习。</td></tr>
+      <tr><td>P2</td><td>每题 ≥20 次作答；IRT 参数收敛；诊断覆盖主要分支。</td><td>停在专家先验，不做概率。</td></tr>
+      <tr><td>P3</td><td>Brier ≤0.20、ECE ≤0.10、冷启动 AUC ≥0.65、纠正率 &lt;15%。</td><td>停在 L0，不上概率层。</td></tr>
+    </tbody>
+  </table>
+
+  <h3>0.5 一页结论</h3>
+
+  <div class="grid g2">
+    <div class="card">
+      <h3>保留</h3>
+      <ul class="small">
+        <li>三值状态（mastered / not mastered / unassessed）与先修闭包：零参数、可解释、可复现。</li>
+        <li>证据分级 A/B/C 与准入规则：正确只在“独立、无提示”时计入；B 级需两条。</li>
+        <li>“负证据优先”与 violation 记录：宁可保守，也不虚构。</li>
+        <li>状态由证据纯函数推导：删一条证据，状态必须能变。</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3>补齐</h3>
+      <ul class="small">
+        <li><strong>证据的时间与难度</strong>：attempt、延迟、迁移、题目难度；否则无法校准。</li>
+        <li><strong>陈旧度与复习队列</strong>：KST 没有时间；用“过期 → 复测”，不做静默衰减。</li>
+        <li><strong>误解、目标、偏好</strong>三类状态，各自独立存储，不塞进掌握度。</li>
+        <li><strong>校准阶梯 L0–L3</strong>：只有通过 Brier/ECE 门槛，才允许出现“概率”。</li>
+      </ul>
+    </div>
+  </div>
+
+  <div class="callout warn">
+    <p><strong>一条硬约束：</strong>在拿到校准数据之前，产品里不出现“掌握概率 87%”这样的数字。可以出现“已确认 3 条证据 · 最近 2 天 · 来自独立作答”，但不能把没有校准的概率冒充为测量。</p>
+  </div>
+
+  <div class="grid g3" style="margin-top:16px">
+    <div class="card"><h3 style="font-size:20px;margin-bottom:4px">0</h3><p class="small">个需要训练的模型进入 P0</p></div>
+    <div class="card"><h3 style="font-size:20px;margin-bottom:4px">4</h3><p class="small">级校准阶梯，逐级设门</p></div>
+    <div class="card"><h3 style="font-size:20px;margin-bottom:4px">6</h3><p class="small">类构念，只有一类是“掌握”</p></div>
+  </div>
+</section>
+
+<!-- 1 -->
+<section id="method">
+  <h2><span class="num">01</span>方法论：先构念，后模型，最后才是概率</h2>
+  <p class="lede">这份文档按五步推进，每一步都可以被单独否决。</p>
+
+  <table>
+    <thead><tr><th style="width:8%">步</th><th style="width:24%">做什么</th><th>产出 / 判据</th></tr></thead>
+    <tbody>
+      <tr><td>1</td><td>读代码，确认已有能力与不可违背的约束</td><td>现有三表、证据准入、闭包规则、summary 纪律</td></tr>
+      <tr><td>2</td><td>定义构念（construct），先说什么不是</td><td>六类构念与决策映射；每类只回答一个决策</td></tr>
+      <tr><td>3</td><td>定义证据（evidence）与准入</td><td>证据维度、可靠性、可累积性、上限</td></tr>
+      <tr><td>4</td><td>定义状态表示与更新</td><td>三值 + 元数据；概率只在校准后出现</td></tr>
+      <tr><td>5</td><td>定义验证与升级门</td><td>离线 / 在线 / 延迟；Brier、ECE、DIF、决策质量</td></tr>
+    </tbody>
+  </table>
+
+  <p><strong>证据口径：</strong>代码事实来自当前工作树；文献来自 arXiv 检索（35 条入选）与经典教材/论文（KST、BKT、ECD、效度）。经典文献未附 DOI 的，只按作者与年份引用。</p>
+</section>
+
+<!-- 2 -->
+<section id="code">
+  <h2><span class="num">02</span>代码现状：已经做对了什么，缺什么</h2>
+  <p class="lede">这不是绿地。`backend/models/knowledge.py` 与 `backend/ai/knowledge/state.py` 已经定义了正确的骨架。</p>
+
+  <table>
+    <thead><tr><th style="width:30%">已有</th><th>规则（摘自代码注释与实现）</th><th style="width:20%">缺口</th></tr></thead>
+    <tbody>
+      <tr><td><code>knowledge_items</code> / <code>knowledge_edges</code></td><td>一个 item 是“可做的粒度主题”，不是一道题；edge 是“会 dependent 蕴含会 prerequisite”；图必须无环。</td><td>没有 item 实例（题目）与难度。</td></tr>
+      <tr><td><code>knowledge_evidence</code></td><td>verdict（correct / incorrect / no_verdict）、tier（A/B/C）、independent、hint_used、reasoning、response_ref、created_at；append-only。</td><td>没有 attempt、延迟、迁移标记、题目 ID、耗时。</td></tr>
+      <tr><td>证据准入</td><td>C 级永不移动状态；correct 仅在独立且无提示时计入；B 级需 2 条；incorrect 总是计入。</td><td>没有“证据强度”的连续刻度；没有冲突处理策略的显式记录。</td></tr>
+      <tr><td>三值状态</td><td>mastered / not_mastered / unassessed；负证据优先；先修向上闭包、向下闭包；violations 与 overridden 暴露。</td><td>没有时间维度；没有误解；没有目标/偏好。</td></tr>
+      <tr><td><code>compute_fringes</code></td><td>outer = 前提已具备、可以学；inner = 刚学会、还不牢。</td><td>没有“该复习谁”的队列。</td></tr>
+      <tr><td><code>summarize</code></td><td>只给事实，不给分数；明确告诉模型“不要自行推断掌握度”。</td><td>面向学习者的 inspector 还没有。</td></tr>
+      <tr><td><code>course_point_progress</code></td><td>明确：完成 ≠ 掌握；百分比是派生。</td><td>与 knowledge_evidence 尚未打通。</td></tr>
+    </tbody>
+  </table>
+
+  <div class="callout ok">
+    <p><strong>代码给出的立场值得保留：</strong>“没有校准数据时，一个‘算出来’的概率只是把虚构的数字从 UI 挪进代码。先记录计数与事实。”这份设计完全同意，并把它变成一条升级路径。</p>
+  </div>
+
+  <p class="small">注：<code>models/knowledge.py</code> 引用了 <code>planning/learner-state-v1-execution-plan.md</code>，该文件不在当前工作树中，需要找回或重建；本设计不依赖它。</p>
+</section>
+
+<!-- 3 -->
+<section id="lit">
+  <h2><span class="num">03</span>文献：五代模型，各有各的前提</h2>
+  <p class="lede">知识追踪不是一条越新越好的线。每一代都换了一个假设，也换了一组数据要求。</p>
+
+  <table>
+    <thead><tr><th style="width:14%">代</th><th style="width:24%">代表</th><th>它假设什么</th><th style="width:22%">代价 / 风险</th><th style="width:12%">Lemma 用法</th></tr></thead>
+    <tbody>
+      <tr><td><strong>KST</strong></td><td>Falmagne &amp; Doignon；ALEKS</td><td>知识结构是可行子集的族；先修序下状态 = 下闭集。</td><td>需要可靠的知识结构；不处理时间与噪声。</td><td><span class="tag t-keep">已是内核</span></td></tr>
+      <tr><td><strong>BKT</strong></td><td>Corbett &amp; Anderson 1994；pyBKT <a href="https://arxiv.org/abs/2105.00385">2105.00385</a></td><td>每个技能四参数（初始、学习、失误、猜测）；一题一技能。</td><td>参数需数据；多技能与先修传播弱。</td><td><span class="tag t-add">校准基线</span></td></tr>
+      <tr><td><strong>IRT</strong></td><td>2PL/3PL；Deep-IRT <a href="https://arxiv.org/abs/1904.11738">1904.11738</a>；AutoIRT <a href="https://arxiv.org/abs/2409.08823">2409.08823</a></td><td>答对概率由能力与题目难度/区分度决定。</td><td>需要题目参数与足够作答；冷启动难。</td><td><span class="tag t-add">难度校准</span></td></tr>
+      <tr><td><strong>深度 KT</strong></td><td>DKT <a href="https://arxiv.org/abs/1506.05908">1506.05908</a>；SAKT 等；综述 <a href="https://arxiv.org/abs/2105.15106">2105.15106</a>、<a href="https://arxiv.org/abs/2201.06953">2201.06953</a></td><td>用序列模型直接预测下一题；隐状态代替显式技能。</td><td>数据饥渴、不可识别、冷启动差；DKT 被证明近似多维 IRT <a href="https://arxiv.org/abs/2309.12334">2309.12334</a>。</td><td><span class="tag t-no">只做挑战者</span></td></tr>
+      <tr><td><strong>LLM-KT</strong></td><td>SINKT <a href="https://arxiv.org/abs/2407.01245">2407.01245</a>；LLM-KT <a href="https://arxiv.org/abs/2502.02945">2502.02945</a>；few-shot <a href="https://arxiv.org/abs/2405.14391">2405.14391</a></td><td>用语言模型读交互文本，做结构化或零样本预测。</td><td>不稳定、不可复现、易被叙述带偏。</td><td><span class="tag t-no">只做证据抽取</span></td></tr>
+    </tbody>
+  </table>
+
+  <h3>三个必须正视的实证结论</h3>
+  <div class="grid g3">
+    <div class="card">
+      <h3>冷启动是常态</h3>
+      <p class="small">新学生、新题目都会让序列模型失准；2025–2026 的实验研究反复显示冷启动切片显著更差（<a href="https://arxiv.org/abs/2505.21517">2505.21517</a>、<a href="https://arxiv.org/abs/2603.00137">2603.00137</a>）。Lemma 的早期用户几乎全是冷启动。</p>
+    </div>
+    <div class="card">
+      <h3>遗忘不能被忽略</h3>
+      <p class="small">个性化遗忘与记忆增强 KT 表明，时间间隔显著影响预测（<a href="https://arxiv.org/abs/2404.12127">2404.12127</a>、<a href="https://arxiv.org/abs/2508.08122">2508.08122</a>）。但“遗忘”应先触发复测，而不是直接改状态。</p>
+    </div>
+    <div class="card">
+      <h3>可解释性是产品需求</h3>
+      <p class="small">开放学习者模型与可解释 KT 的研究都指向同一件事：用户要能看见“为什么这么判断”（<a href="https://arxiv.org/abs/1807.00154">1807.00154</a>、<a href="https://arxiv.org/abs/2403.07279">2403.07279</a>）。</p>
+    </div>
+  </div>
+
+  <p class="small">其他入选文献：BKT 的层级化与公平性（<a href="https://arxiv.org/abs/2506.00057">2506.00057</a>、<a href="https://arxiv.org/abs/2205.02333">2205.02333</a>）、IRT 与 BKT 的关系（<a href="https://arxiv.org/abs/1803.05926">1803.05926</a>）、认知诊断（<a href="https://arxiv.org/abs/1908.08733">1908.08733</a>、<a href="https://arxiv.org/abs/2404.11290">2404.11290</a>）、不确定性（<a href="https://arxiv.org/abs/2501.05415">2501.05415</a>、<a href="https://arxiv.org/abs/2407.17427">2407.17427</a>）、选择性预测（<a href="https://arxiv.org/abs/2509.21514">2509.21514</a>）。</p>
+</section>
+
+<!-- 4 -->
+<section id="constructs">
+  <h2><span class="num">04</span>六类构念：只有一类是“掌握”</h2>
+  <p class="lede">把“学习者状态”当成一个分数，是所有后续错误的源头。它至少是六类不同的东西，各有各的证据与决策。</p>
+
+  <figure>
+    <svg viewBox="0 0 1080 420" role="img" aria-label="六类构念与证据">
+      <rect width="1080" height="420" fill="#faf8f5"/>
+      <text x="30" y="30" font-size="11" fill="#8a847b" letter-spacing="2">FIG 1 · CONSTRUCT MAP</text>
+
+      <rect x="420" y="170" width="240" height="70" rx="12" fill="#fff" stroke="#1f3a5f" stroke-width="1.5"/>
+      <text x="540" y="198" font-size="13" fill="#1f3a5f" text-anchor="middle" font-weight="600">Learner State</text>
+      <text x="540" y="220" font-size="9.5" fill="#6b655c" text-anchor="middle">不是“一个分数”</text>
+
+      <rect x="40" y="60" width="200" height="86" rx="8" fill="#eef3f0" stroke="#cfe4d9"/>
+      <text x="56" y="84" font-size="10.5" fill="#245c46" font-weight="600">① 掌握</text>
+      <text x="56" y="104" font-size="9" fill="#4a5a50">答对独立新题的能力</text>
+      <text x="56" y="122" font-size="8.5" fill="#6b7a70">证据：A/B 级作答</text>
+      <text x="56" y="138" font-size="8.5" fill="#8a847b">决策：下一活动 / 先修</text>
+
+      <rect x="40" y="170" width="200" height="86" rx="8" fill="#f8efe6" stroke="#ead6c2"/>
+      <text x="56" y="194" font-size="10.5" fill="#7a4a22" font-weight="600">② 误解</text>
+      <text x="56" y="214" font-size="9" fill="#7a4a22">稳定的错误模式</text>
+      <text x="56" y="232" font-size="8.5" fill="#8a6a50">证据：干扰项 / 解释</text>
+      <text x="56" y="248" font-size="8.5" fill="#8a847b">决策：纠错 / 反例</text>
+
+      <rect x="40" y="280" width="200" height="86" rx="8" fill="#fff" stroke="#e6e1d8"/>
+      <text x="56" y="304" font-size="10.5" fill="#1c1b19" font-weight="600">③ 目标</text>
+      <text x="56" y="324" font-size="9" fill="#55514b">用户确认的目标与约束</text>
+      <text x="56" y="342" font-size="8.5" fill="#6b655c">证据：显式陈述</text>
+      <text x="56" y="358" font-size="8.5" fill="#8a847b">决策：路径 / 排期</text>
+
+      <rect x="840" y="60" width="200" height="86" rx="8" fill="#e6eef7" stroke="#c9d6e6"/>
+      <text x="856" y="84" font-size="10.5" fill="#1f3a5f" font-weight="600">④ 偏好</text>
+      <text x="856" y="104" font-size="9" fill="#3f5a7a">帮助姿态 / 呈现 / 节奏</text>
+      <text x="856" y="122" font-size="8.5" fill="#5a6a80">证据：重复覆盖</text>
+      <text x="856" y="138" font-size="8.5" fill="#8a847b">决策：默认值</text>
+
+      <rect x="840" y="170" width="200" height="86" rx="8" fill="#f7f4ef" stroke="#e6e1d8"/>
+      <text x="856" y="194" font-size="10.5" fill="#3f3a34" font-weight="600">⑤ 自我调节</text>
+      <text x="856" y="214" font-size="9" fill="#55514b">求助 / 计划 / 监控</text>
+      <text x="856" y="232" font-size="8.5" fill="#6b655c">证据：行为序列</text>
+      <text x="856" y="248" font-size="8.5" fill="#8a847b">决策：脚手架</text>
+
+      <rect x="840" y="280" width="200" height="86" rx="8" fill="#f2eee8" stroke="#e6e1d8"/>
+      <text x="856" y="304" font-size="10.5" fill="#3f3a34" font-weight="600">⑥ 投入</text>
+      <text x="856" y="324" font-size="9" fill="#55514b">会话深度 / 回访</text>
+      <text x="856" y="342" font-size="8.5" fill="#6b655c">证据：低风险行为</text>
+      <text x="856" y="358" font-size="8.5" fill="#8a847b">决策：节奏 / 提醒</text>
+
+      <g stroke="#b9b2a6" stroke-width="1.3" fill="none">
+        <path d="M540 170 L240 120"/><path d="M540 170 L240 210"/><path d="M540 170 L240 320"/>
+        <path d="M540 170 L840 120"/><path d="M540 170 L840 210"/><path d="M540 170 L840 320"/>
+      </g>
+    </svg>
+    <figcaption>图 1 · 六类构念。只有 ① 是“掌握”；把 ②–⑥ 塞进同一个分数，会让每个决策都失真。</figcaption>
+  </figure>
+
+  <table>
+    <thead><tr><th style="width:14%">构念</th><th style="width:24%">是什么</th><th style="width:22%">不是什么</th><th>唯一决策</th></tr></thead>
+    <tbody>
+      <tr><td>掌握</td><td>在目标难度上、独立完成新题的概率/状态</td><td>不是看过、不是完成、不是自报会了</td><td>下一活动选什么；是否进入依赖项</td></tr>
+      <tr><td>误解</td><td>可复现的错误模式（如“把特征值当成向量”）</td><td>不是“这题错了”；不是能力低</td><td>纠错方式与反例选择</td></tr>
+      <tr><td>目标</td><td>用户确认的目标、截止、时间预算</td><td>不是系统推断的“想学”</td><td>路径与排期</td></tr>
+      <tr><td>偏好</td><td>稳定的交互选择（帮助姿态、呈现、节奏）</td><td>不是能力；不是学习风格</td><td>默认值与呈现</td></tr>
+      <tr><td>自我调节</td><td>求助质量、计划、监控等行为倾向</td><td>不是人格；不是情绪</td><td>脚手架与元认知提示</td></tr>
+      <tr><td>投入</td><td>会话深度、回访、停顿</td><td>不是学习结果；不是价值判断</td><td>节奏、提醒、休息</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<!-- 5 -->
+<section id="evidence">
+  <h2><span class="num">05</span>证据模型：先有证据，才有状态</h2>
+  <p class="lede">现有证据表已经抓对了四件事：哪个 item、什么 verdict、怎么得到、来自哪里。缺的是“这道题有多难、隔了多久、是不是迁移”。</p>
+
+  <figure>
+    <svg viewBox="0 0 1080 400" role="img" aria-label="状态推导管线">
+      <rect width="1080" height="400" fill="#faf8f5"/>
+      <text x="30" y="30" font-size="11" fill="#8a847b" letter-spacing="2">FIG 2 · DERIVATION PIPELINE</text>
+
+      <rect x="40" y="70" width="180" height="64" rx="8" fill="#fff" stroke="#e6e1d8"/>
+      <text x="56" y="94" font-size="10" fill="#1c1b19" font-weight="600">交互 / 工件</text>
+      <text x="56" y="114" font-size="8.5" fill="#6b655c">作答、解释、语音、保存</text>
+
+      <rect x="250" y="70" width="180" height="64" rx="8" fill="#fff" stroke="#e6e1d8"/>
+      <text x="266" y="94" font-size="10" fill="#1c1b19" font-weight="600">证据</text>
+      <text x="266" y="114" font-size="8.5" fill="#6b655c">item · verdict · tier · 来源</text>
+
+      <rect x="460" y="70" width="180" height="64" rx="8" fill="#f8efe6" stroke="#ead6c2"/>
+      <text x="476" y="94" font-size="10" fill="#7a4a22" font-weight="600">准入</text>
+      <text x="476" y="114" font-size="8.5" fill="#7a4a22">C 丢弃 · 正确需独立无提示</text>
+
+      <rect x="670" y="70" width="180" height="64" rx="8" fill="#f8efe6" stroke="#ead6c2"/>
+      <text x="686" y="94" font-size="10" fill="#7a4a22" font-weight="600">逐项折叠</text>
+      <text x="686" y="114" font-size="8.5" fill="#7a4a22">B 需 2 条 · 冲突取负</text>
+
+      <rect x="880" y="70" width="160" height="64" rx="8" fill="#eef3f0" stroke="#cfe4d9"/>
+      <text x="896" y="94" font-size="10" fill="#245c46" font-weight="600">闭包</text>
+      <text x="896" y="114" font-size="8.5" fill="#4a5a50">先修向上 / 向下</text>
+
+      <rect x="460" y="190" width="180" height="64" rx="8" fill="#e6eef7" stroke="#c9d6e6"/>
+      <text x="476" y="214" font-size="10" fill="#1f3a5f" font-weight="600">三值状态</text>
+      <text x="476" y="234" font-size="8.5" fill="#3f5a7a">mastered / not / unassessed</text>
+
+      <rect x="670" y="190" width="180" height="64" rx="8" fill="#e6eef7" stroke="#c9d6e6"/>
+      <text x="686" y="214" font-size="10" fill="#1f3a5f" font-weight="600">前沿</text>
+      <text x="686" y="234" font-size="8.5" fill="#3f5a7a">outer / inner</text>
+
+      <rect x="880" y="190" width="160" height="64" rx="8" fill="#f2eee8" stroke="#e6e1d8"/>
+      <text x="896" y="214" font-size="10" fill="#3f3a34" font-weight="600">summary</text>
+      <text x="896" y="234" font-size="8.5" fill="#6b655c">事实，不给分数</text>
+
+      <rect x="40" y="190" width="380" height="64" rx="8" fill="#fcfbf9" stroke="#e6e1d8"/>
+      <text x="56" y="214" font-size="10" fill="#8a847b" letter-spacing="1.5">新增证据维度（本设计）</text>
+      <text x="56" y="234" font-size="8.5" fill="#3f3a34">attempt · 延迟 · 迁移 · 题目难度 · 用时 · 提示层级</text>
+
+      <g stroke="#b9b2a6" stroke-width="1.3" fill="none">
+        <path d="M220 102 h24"/><path d="M239 98 l5 4 -5 4"/>
+        <path d="M430 102 h24"/><path d="M449 98 l5 4 -5 4"/>
+        <path d="M640 102 h24"/><path d="M659 98 l5 4 -5 4"/>
+        <path d="M850 102 h24"/><path d="M869 98 l5 4 -5 4"/>
+        <path d="M960 134 v18 H550 v30"/><path d="M546 184 l4 8 4 -8"/>
+        <path d="M640 222 h24"/><path d="M659 218 l5 4 -5 4"/>
+        <path d="M850 222 h24"/><path d="M869 218 l5 4 -5 4"/>
+        <path d="M420 222 h30"/><path d="M445 218 l5 4 -5 4"/>
+      </g>
+
+      <rect x="40" y="300" width="1000" height="76" rx="8" fill="#fcfbf9" stroke="#e6e1d8"/>
+      <text x="58" y="324" font-size="9.5" fill="#8a847b">不变量</text>
+      <text x="58" y="344" font-size="9.5" fill="#3f3a34">· 状态是 (items, edges, evidence) 的纯函数；删一条证据必须能改变状态。</text>
+      <text x="58" y="362" font-size="9.5" fill="#3f3a34">· 一道题只算一条证据；同一 item 的同一尝试不重复计数；LLM 不直接写状态。</text>
+    </svg>
+    <figcaption>图 2 · 从交互到状态。新增的证据维度只影响“准入后的折叠”，不改变三值语义。</figcaption>
+  </figure>
+
+  <table>
+    <thead><tr><th style="width:18%">维度</th><th>取值</th><th style="width:34%">作用</th></tr></thead>
+    <tbody>
+      <tr><td>tier</td><td>A 确定性 / B 评分 / C 行为</td><td>已存在；C 永不移动状态，B 需两条。</td></tr>
+      <tr><td>independent / hint</td><td>独立 / 用了提示（层级）</td><td>已存在；正确只在独立无提示时计入。新增 hint_level 供未来校准。</td></tr>
+      <tr><td>attempt_no</td><td>第几次尝试</td><td>同题重复不计多条；首次独立成功权重最高。</td></tr>
+      <tr><td>delay</td><td>距上次确认的小时/天</td><td>延迟成功是更强的保持证据；用于复习与校准，不改变三值规则。</td></tr>
+      <tr><td>transfer</td><td>同构新情境 / 原题</td><td>迁移成功是强证据；原题重复是弱证据。</td></tr>
+      <tr><td>item difficulty</td><td>待校准（IRT b / 专家先验）</td><td>只用于排序与显示，不参与三值判定，直到校准门通过。</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<!-- 6 -->
+<section id="state">
+  <h2><span class="num">06</span>状态表示：三值 + 可信度元数据</h2>
+  <p class="lede">产品需要“知道多少”，而不是“87%”。三值状态回答“是否”，元数据回答“有多确定、凭什么”。</p>
+
+  <figure>
+    <svg viewBox="0 0 1080 360" role="img" aria-label="状态卡片">
+      <rect width="1080" height="360" fill="#faf8f5"/>
+      <text x="30" y="30" font-size="11" fill="#8a847b" letter-spacing="2">FIG 3 · STATE CARD</text>
+
+      <rect x="50" y="60" width="470" height="250" rx="10" fill="#fff" stroke="#e6e1d8"/>
+      <text x="70" y="88" font-size="10" fill="#8a847b" letter-spacing="1.5">用户看到</text>
+      <text x="70" y="120" font-size="15" fill="#1c1b19" font-weight="600">特征向量</text>
+      <rect x="70" y="134" width="90" height="26" rx="13" fill="#e9f3ee"/>
+      <text x="115" y="151" font-size="9.5" fill="#245c46" text-anchor="middle">已掌握</text>
+      <text x="70" y="186" font-size="10.5" fill="#3f3a34">3 条独立证据 · 最近 2 天</text>
+      <text x="70" y="208" font-size="10.5" fill="#3f3a34">来自：练习 2 次 · 解释 1 次</text>
+      <text x="70" y="230" font-size="10.5" fill="#8a847b">其中 1 条是迁移题（新情境）</text>
+      <text x="70" y="262" font-size="10" fill="#1f3a5f">查看依据 / 我有异议</text>
+      <text x="70" y="288" font-size="9" fill="#8a847b">不说“87%”，因为没有校准</text>
+
+      <rect x="560" y="60" width="470" height="250" rx="10" fill="#fcfbf9" stroke="#e6e1d8"/>
+      <text x="580" y="88" font-size="10" fill="#8a847b" letter-spacing="1.5">系统存储</text>
+      <text x="580" y="116" font-size="10" fill="#3f3a34">value: mastered</text>
+      <text x="580" y="138" font-size="10" fill="#3f3a34">origin: observed | inferred</text>
+      <text x="580" y="160" font-size="10" fill="#3f3a34">evidence_count: 3</text>
+      <text x="580" y="182" font-size="10" fill="#3f3a34">last_confirmed_at: …</text>
+      <text x="580" y="204" font-size="10" fill="#3f3a34">conflicts: 0 · violations: 0</text>
+      <text x="580" y="226" font-size="10" fill="#3f3a34">stale_after: 90d（默认）</text>
+      <text x="580" y="248" font-size="10" fill="#3f3a34">estimate: null（未校准）</text>
+      <text x="580" y="270" font-size="9" fill="#8a847b">estimate 一旦出现，必须带 model_version 与区间</text>
+    </svg>
+    <figcaption>图 3 · 同一状态的两种视图。用户看“是否 + 依据”，系统存“值 + 来源 + 证据 + 时间”。</figcaption>
+  </figure>
+
+  <table>
+    <thead><tr><th style="width:24%">字段</th><th>含义</th><th style="width:26%">约束</th></tr></thead>
+    <tbody>
+      <tr><td><code>value</code></td><td>mastered / not_mastered / unassessed</td><td>只能由证据与闭包推导，不能手写。</td></tr>
+      <tr><td><code>origin</code></td><td>observed / inferred / self_reported</td><td>self_reported 不传播、不参与闭包（现有规则）。</td></tr>
+      <tr><td><code>evidence_count</code></td><td>准入后的条数</td><td>同一尝试只计一次。</td></tr>
+      <tr><td><code>last_confirmed_at</code></td><td>最近一次正面/负面确认</td><td>用于陈旧度与复习。</td></tr>
+      <tr><td><code>stale_after</code></td><td>默认 90 天（按 item 类型可调）</td><td>过期只触发复测，不自动翻转状态。</td></tr>
+      <tr><td><code>estimate</code></td><td>可选的后验均值/区间</td><td>默认 null；只有 L2/L3 门通过才写入。</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<!-- 7 -->
+<section id="time">
+  <h2><span class="num">07</span>时间：用复测处理遗忘，不用静默衰减</h2>
+  <p class="lede">KST 没有时间。最简单的“加一个遗忘曲线”会把“没复习”误判成“不会了”。正确动作是：标记陈旧 → 排复习 → 用新证据更新。</p>
+
+  <figure>
+    <svg viewBox="0 0 1080 320" role="img" aria-label="陈旧度与复习">
+      <rect width="1080" height="320" fill="#faf8f5"/>
+      <text x="30" y="30" font-size="11" fill="#8a847b" letter-spacing="2">FIG 4 · STALENESS &amp; REVIEW</text>
+
+      <line x1="60" y1="120" x2="1020" y2="120" stroke="#dcd6cb"/>
+      <circle cx="120" cy="120" r="7" fill="#2f6f63"/>
+      <text x="120" y="100" font-size="9" fill="#8a847b" text-anchor="middle">确认</text>
+      <circle cx="420" cy="120" r="6" fill="#fff" stroke="#8a847b"/>
+      <text x="420" y="100" font-size="9" fill="#8a847b" text-anchor="middle">+30d</text>
+      <circle cx="720" cy="120" r="6" fill="#fff" stroke="#b4653f"/>
+      <text x="720" y="100" font-size="9" fill="#8a847b" text-anchor="middle">+90d 过期</text>
+      <circle cx="920" cy="120" r="7" fill="#2f6f63"/>
+      <text x="920" y="100" font-size="9" fill="#8a847b" text-anchor="middle">复测通过</text>
+
+      <rect x="60" y="150" width="300" height="110" rx="8" fill="#fff" stroke="#e6e1d8"/>
+      <text x="76" y="176" font-size="10" fill="#3f3a34">状态不变</text>
+      <text x="76" y="198" font-size="9" fill="#6b655c">mastered 仍然是 mastered</text>
+      <text x="76" y="218" font-size="9" fill="#6b655c">只新增 stale 标记</text>
+      <text x="76" y="240" font-size="9" fill="#8a847b">不因“没复习”而降级</text>
+
+      <rect x="390" y="150" width="300" height="110" rx="8" fill="#f8efe6" stroke="#ead6c2"/>
+      <text x="406" y="176" font-size="10" fill="#7a4a22">进入复习队列</text>
+      <text x="406" y="198" font-size="9" fill="#7a4a22">优先级：过期 × 依赖数 × 难度</text>
+      <text x="406" y="218" font-size="9" fill="#7a4a22">同一天最多 8 项</text>
+      <text x="406" y="240" font-size="9" fill="#8a847b">不打断当前线程</text>
+
+      <rect x="720" y="150" width="300" height="110" rx="8" fill="#eef3f0" stroke="#cfe4d9"/>
+      <text x="736" y="176" font-size="10" fill="#245c46">复测结果写入证据</text>
+      <text x="736" y="198" font-size="9" fill="#4a5a50">失败 → 负证据优先 → 可能降级</text>
+      <text x="736" y="218" font-size="9" fill="#4a5a50">通过 → 更新 last_confirmed</text>
+      <text x="736" y="240" font-size="9" fill="#8a847b">迁移题单独标记</text>
+    </svg>
+    <figcaption>图 4 · 遗忘被建模为“该复测了”，而不是“偷偷减分”。</figcaption>
+  </figure>
+
+  <p class="small">复习间隔从 7 天、30 天、90 天起步；这不是“理论最优”，而是一个可被数据校准的默认值。间隔效果的研究（spacing / retrieval practice）支持“分散 + 提取”，但具体参数必须用自己的延迟复测校准。</p>
+</section>
+
+<!-- 8 -->
+<section id="cold">
+  <h2><span class="num">08</span>冷启动：不要给新用户编一个先验</h2>
+  <p class="lede">新学习者没有证据。三值系统天然是 unassessed，这是优点，不是缺陷。冷启动要做的是“高效地产生第一批证据”。</p>
+
+  <figure>
+    <svg viewBox="0 0 1080 340" role="img" aria-label="冷启动流程">
+      <rect width="1080" height="340" fill="#faf8f5"/>
+      <text x="30" y="30" font-size="11" fill="#8a847b" letter-spacing="2">FIG 5 · COLD START</text>
+
+      <rect x="50" y="60" width="200" height="60" rx="8" fill="#fff" stroke="#e6e1d8"/>
+      <text x="66" y="84" font-size="10" fill="#1c1b19" font-weight="600">新空间 / 新学习者</text>
+      <text x="66" y="104" font-size="9" fill="#8a847b">全部 unassessed</text>
+
+      <rect x="290" y="60" width="220" height="60" rx="8" fill="#f8efe6" stroke="#ead6c2"/>
+      <text x="306" y="84" font-size="10" fill="#7a4a22" font-weight="600">选题：outer fringe</text>
+      <text x="306" y="104" font-size="9" fill="#7a4a22">先修已满足、覆盖不同分支</text>
+
+      <rect x="550" y="60" width="220" height="60" rx="8" fill="#eef3f0" stroke="#cfe4d9"/>
+      <text x="566" y="84" font-size="10" fill="#245c46" font-weight="600">5–10 题 / 15 分钟</text>
+      <text x="566" y="104" font-size="9" fill="#4a5a50">难度从易到中；不追求全覆盖</text>
+
+      <rect x="810" y="60" width="220" height="60" rx="8" fill="#e6eef7" stroke="#c9d6e6"/>
+      <text x="826" y="84" font-size="10" fill="#1f3a5f" font-weight="600">得到第一版状态</text>
+      <text x="826" y="104" font-size="9" fill="#3f5a7a">仍然稀疏；显示“未测”</text>
+
+      <g stroke="#b9b2a6" stroke-width="1.3" fill="none">
+        <path d="M250 90 h24"/><path d="M269 86 l5 4 -5 4"/>
+        <path d="M510 90 h24"/><path d="M529 86 l5 4 -5 4"/>
+        <path d="M770 90 h24"/><path d="M789 86 l5 4 -5 4"/>
+      </g>
+
+      <rect x="50" y="160" width="480" height="140" rx="8" fill="#fcfbf9" stroke="#e6e1d8"/>
+      <text x="68" y="186" font-size="10" fill="#8a847b" letter-spacing="1.5">选题规则</text>
+      <text x="68" y="210" font-size="9.5" fill="#3f3a34">· 每个 outer fringe 分支最多 2 题；先覆盖广，再加深。</text>
+      <text x="68" y="232" font-size="9.5" fill="#3f3a34">· 优先选“做对能向下推出更多”的 item（信息量）。</text>
+      <text x="68" y="254" font-size="9.5" fill="#3f3a34">· 包含 1 道迁移题，用于区分“记住”与“会用”。</text>
+      <text x="68" y="276" font-size="9.5" fill="#3f3a34">· 自报只用来选起点，不写入状态。</text>
+
+      <rect x="560" y="160" width="470" height="140" rx="8" fill="#fcfbf9" stroke="#e6e1d8"/>
+      <text x="578" y="186" font-size="10" fill="#8a847b" letter-spacing="1.5">停止条件</text>
+      <text x="578" y="210" font-size="9.5" fill="#3f3a34">· 每个主要分支至少 1 条证据，或</text>
+      <text x="578" y="232" font-size="9.5" fill="#3f3a34">· 已用 10 题 / 15 分钟，或</text>
+      <text x="578" y="254" font-size="9.5" fill="#3f3a34">· 连续 3 题结果一致且无新分支。</text>
+      <text x="578" y="276" font-size="9" fill="#8a847b">结束后明确说：“还有 6 项没测过”。</text>
+    </svg>
+    <figcaption>图 5 · 冷启动是“主动采样”，不是“猜一个先验”。</figcaption>
+  </figure>
+</section>
+
+<!-- 9 -->
+<section id="extras">
+  <h2><span class="num">09</span>误解、目标与偏好：三张独立的表</h2>
+
+  <table>
+    <thead><tr><th style="width:16%">对象</th><th style="width:24%">存储</th><th>产生方式</th><th style="width:26%">禁止</th></tr></thead>
+    <tbody>
+      <tr><td>误解</td><td><code>misconception</code> + <code>misconception_evidence</code></td><td>干扰项选择（A 级）或解释中的稳定错误模式（B 级，需 2 条）；LLM 只能提议候选。</td><td>把“这题错了”直接归因为某个误解；一次错误就确认。</td></tr>
+      <tr><td>目标</td><td><code>learner_goal</code></td><td>用户显式陈述或确认；系统可提议但不自动写入。</td><td>从行为推断“你其实想学 X”；把目标当能力。</td></tr>
+      <tr><td>偏好</td><td><code>learner_preference</code></td><td>“挣得的规则”：重复覆盖 ≥3 次后提议，用户接受才写入。</td><td>从一次点击推断长期偏好；把偏好当掌握度。</td></tr>
+    </tbody>
+  </table>
+
+  <div class="callout">
+    <p><strong>误解的价值：</strong>它把“错了”变成“可纠”。一个可复现的误解比十道错题更有教学价值，但它必须与掌握度分开存储，否则会污染先修闭包。</p>
+  </div>
+</section>
+
+<!-- 10 -->
+<section id="eval">
+  <h2><span class="num">10</span>评估：预测准不等于测量对</h2>
+  <p class="lede">AUC 高但校准差的模型，会把“不确定”说成“确定”，从而做出错误的教学决定。评估必须同时看预测、校准、决策与公平。</p>
+
+  <figure>
+    <svg viewBox="0 0 1080 300" role="img" aria-label="评估设计">
+      <rect width="1080" height="300" fill="#faf8f5"/>
+      <text x="30" y="30" font-size="11" fill="#8a847b" letter-spacing="2">FIG 6 · EVALUATION LADDER</text>
+
+      <rect x="40" y="60" width="310" height="200" rx="8" fill="#fff" stroke="#e6e1d8"/>
+      <text x="58" y="86" font-size="10" fill="#8a847b" letter-spacing="1.5">离线 · 重放</text>
+      <text x="58" y="112" font-size="9.5" fill="#3f3a34">按时间切分，不随机切分</text>
+      <text x="58" y="134" font-size="9.5" fill="#3f3a34">AUC · Brier · ECE · NRI</text>
+      <text x="58" y="156" font-size="9.5" fill="#3f3a34">冷启动切片 · 稀疏切片</text>
+      <text x="58" y="178" font-size="9.5" fill="#3f3a34">KST-3 vs BKT vs IRT vs DKT</text>
+      <text x="58" y="208" font-size="9" fill="#8a847b">主指标不是 AUC，是校准 + 决策</text>
+
+      <rect x="385" y="60" width="310" height="200" rx="8" fill="#eef3f0" stroke="#cfe4d9"/>
+      <text x="403" y="86" font-size="10" fill="#245c46" letter-spacing="1.5">在线 · 决策</text>
+      <text x="403" y="112" font-size="9.5" fill="#3f3a34">下一活动是否命中最近发展区</text>
+      <text x="403" y="134" font-size="9.5" fill="#3f3a34">复习是否按时完成</text>
+      <text x="403" y="156" font-size="9.5" fill="#3f3a34">用户纠正率</text>
+      <text x="403" y="178" font-size="9.5" fill="#3f3a34">依赖差（有/无辅助）</text>
+      <text x="403" y="208" font-size="9" fill="#4a5a50">纠正率 &gt;15% → 状态不可信</text>
+
+      <rect x="730" y="60" width="310" height="200" rx="8" fill="#f8efe6" stroke="#ead6c2"/>
+      <text x="748" y="86" font-size="10" fill="#7a4a22" letter-spacing="1.5">延迟 · 效度</text>
+      <text x="748" y="112" font-size="9.5" fill="#7a4a22">3–7 天后同构新题</text>
+      <text x="748" y="134" font-size="9.5" fill="#7a4a22">迁移到新情境</text>
+      <text x="748" y="156" font-size="9.5" fill="#7a4a22">与人类教师判断的一致性</text>
+      <text x="748" y="178" font-size="9.5" fill="#7a4a22">DIF：语言 / 背景 / 空间</text>
+      <text x="748" y="208" font-size="9" fill="#8a6a50">没有延迟测，就不能声称“学会”</text>
+    </svg>
+    <figcaption>图 6 · 三层评估。离线看校准，在线看决策，延迟看效度。</figcaption>
+  </figure>
+
+  <table>
+    <thead><tr><th style="width:26%">指标</th><th>定义</th><th style="width:18%">门槛</th></tr></thead>
+    <tbody>
+      <tr><td>Brier</td><td>预测概率与实际结果的均方误差</td><td>≤ 0.20</td></tr>
+      <tr><td>ECE</td><td>校准误差（分箱）</td><td>≤ 0.10</td></tr>
+      <tr><td>AUC（冷启动切片）</td><td>新学习者上的排序能力</td><td>≥ 0.65</td></tr>
+      <tr><td>纠正率</td><td>用户查看依据后修改状态的比例</td><td>&lt; 15%</td></tr>
+      <tr><td>DIF</td><td>不同语言/背景下的题目功能差异</td><td>|Δ| &lt; 0.1</td></tr>
+      <tr><td>决策命中</td><td>推荐活动落在最近发展区的比例</td><td>≥ 70%</td></tr>
+    </tbody>
+  </table>
+
+  <h3>升级门（校准阶梯）</h3>
+  <table>
+    <thead><tr><th style="width:10%">级</th><th style="width:26%">能力</th><th>进入条件</th><th style="width:26%">不允许</th></tr></thead>
+    <tbody>
+      <tr><td>L0</td><td>三值状态 + 证据元数据（当前）</td><td>已有</td><td>任何概率数字</td></tr>
+      <tr><td>L1</td><td>题目难度与区分度（IRT）</td><td>每题 ≥ 20 次作答；参数收敛</td><td>用难度替代掌握度</td></tr>
+      <tr><td>L2</td><td>逐 item 的估计概率（BKT/IRT）</td><td>Brier ≤ 0.20 且 ECE ≤ 0.10</td><td>跨空间迁移</td></tr>
+      <tr><td>L3</td><td>序列模型（DKT/SAKT）挑战者</td><td>在 L2 基础上增量 AUC ≥ 0.03 且可解释</td><td>直接进产品</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<!-- 11 -->
+<section id="engineering">
+  <h2><span class="num">11</span>工程：在现有三表上长出四张表</h2>
+
+  <table>
+    <thead><tr><th style="width:26%">表</th><th>用途</th><th style="width:30%">关键字段</th></tr></thead>
+    <tbody>
+      <tr><td><code>knowledge_items</code>（已有）</td><td>粒度主题与先修图</td><td>id · label · kind · source_ref</td></tr>
+      <tr><td><code>knowledge_evidence</code>（已有）</td><td>不可变证据流</td><td>item · verdict · tier · independent · hint · response_ref</td></tr>
+      <tr><td><code>item_instance</code>（新增）</td><td>题目实例与难度/区分度</td><td>item_id · stem · difficulty_b · discrimination_a · source</td></tr>
+      <tr><td><code>evidence_feature</code>（新增）</td><td>证据的时间/迁移/尝试特征</td><td>evidence_id · attempt_no · delay_hours · transfer · elapsed_ms</td></tr>
+      <tr><td><code>misconception</code> / <code>misconception_evidence</code>（新增）</td><td>误解候选与确认</td><td>item_id · label · status · evidence_count</td></tr>
+      <tr><td><code>learner_goal</code> / <code>learner_preference</code>（新增）</td><td>目标与挣得规则</td><td>scope · key · value · source · version</td></tr>
+    </tbody>
+  </table>
+
+  <h3>S3 在运行时中的位置</h3>
+  <p class="small">后端组件全表：<strong>State</strong> S1 事件日志 · S2 片段状态 · S3 学习者模型 · S4 记忆 · S5 课程图 · S6 工件；<strong>Perception</strong> P1 工件分析 · P2 证据抽取 · P3 结果评估；<strong>Cognition</strong> C1 上下文 · C2 元认知控制器 · C3 活动运行时 · C4 Agent 编排 · C5 工件操作；<strong>Cross-cutting</strong> X1 政策同意 · X2 溯源审计 · X3 评估实验；<strong>Platform</strong> A1 网关 · A2 调度 · A3 沙箱 · A4 同步 · A5 身份 · A6 导出。</p>
+
+  <p>S3 只读 S1/S2/S5/S6 与 P2 的证据，输出状态与 summary 给 C1/C2/C3；它不写事件、不写工件、不写记忆。状态是纯函数，可随时重算；缓存只是性能，不是真相。</p>
+
+  <h3>接口草案</h3>
+  <table>
+    <thead><tr><th style="width:34%">接口</th><th>用途</th></tr></thead>
+    <tbody>
+      <tr><td><code>GET /api/spaces/{id}/state?user_id=</code></td><td>返回三值状态 + 前沿 + 元数据；不返回未校准概率。</td></tr>
+      <tr><td><code>GET /api/spaces/{id}/state/items/{item_id}</code></td><td>单项状态、证据列表、冲突与 violation。</td></tr>
+      <tr><td><code>POST /api/evidence</code></td><td>追加证据（服务端校验准入与幂等）。</td></tr>
+      <tr><td><code>POST /api/state/correct</code></td><td>用户异议：记录为证据，不直接改状态。</td></tr>
+      <tr><td><code>GET /api/review/queue</code></td><td>按陈旧度、依赖数、难度排序的复习队列。</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<!-- 12 -->
+<section id="roadmap">
+  <h2><span class="num">12</span>路线图：先补证据，再谈模型</h2>
+
+  <table>
+    <thead><tr><th style="width:10%">阶段</th><th style="width:22%">范围</th><th>交付</th><th style="width:24%">门禁</th></tr></thead>
+    <tbody>
+      <tr><td><strong>P0</strong><br>3 周</td><td>数据审计 + 重放</td><td>现有证据的覆盖率、稀疏度、重复率；KST-3 基线指标；构念地图定稿。</td><td>能回答“每条状态有几条证据、多久没确认”。</td></tr>
+      <tr><td><strong>P1</strong><br>4 周</td><td>证据扩展 + 复习</td><td>attempt/delay/transfer 字段；陈旧度 + 复习队列；inspector 只读。</td><td>复习队列可解释；不误伤当前线程。</td></tr>
+      <tr><td><strong>P2</strong><br>6 周</td><td>校准 + 冷启动</td><td>IRT 题目参数；5–10 题诊断；误解候选表。</td><td>每题 ≥20 次作答；诊断后覆盖主要分支。</td></tr>
+      <tr><td><strong>P3</strong><br>6 周</td><td>概率层（条件性）</td><td>L2 估计；Brier/ECE 报告；DIF 切片；DKT 挑战者对照。</td><td>Brier ≤0.20 且 ECE ≤0.10，否则停在 L0。</td></tr>
+    </tbody>
+  </table>
+
+  <div class="callout ok">
+    <p><strong>顺序的理由：</strong>没有 attempt/延迟/迁移，任何校准都无从谈起；没有复习队列，时间维度就永远缺席；没有冷启动诊断，早期用户永远处于稀疏状态。模型放在最后，是因为它依赖前面三件事的数据。</p>
+  </div>
+</section>
+
+<!-- 13 -->
+<section id="selfcorrect">
+  <h2><span class="num">13</span>自我纠错日志</h2>
+  <p class="lede">这一节记录我在设计过程中推翻的假设。保留它，是为了让后来的人知道“为什么不是那样”。</p>
+
+  <table>
+    <thead><tr><th style="width:32%">初始假设</th><th style="width:10%">结论</th><th>为什么改</th></tr></thead>
+    <tbody>
+      <tr><td>用 DKT/SAKT 作为 Learner State 的核心</td><td><span class="tag t-no">否决</span></td><td>数据饥渴、冷启动差、不可识别；DKT 被证明近似多维 IRT（<a href="https://arxiv.org/abs/2309.12334">2309.12334</a>）。只做挑战者。</td></tr>
+      <tr><td>第一天就给掌握概率</td><td><span class="tag t-no">否决</span></td><td>没有校准的概率是虚构数字；现有代码的立场是对的。先 L0，再逐级设门。</td></tr>
+      <tr><td>用遗忘曲线衰减掌握度</td><td><span class="tag t-no">否决</span></td><td>会把“没复习”误判成“不会”。改为陈旧标记 + 复测 + 负证据优先。</td></tr>
+      <tr><td>让 LLM 判断掌握度</td><td><span class="tag t-no">否决</span></td><td>不可复现、易被叙述带偏。LLM 只做证据抽取（B 级，需 2 条）与候选提议。</td></tr>
+      <tr><td>一个学习者一个总分</td><td><span class="tag t-no">否决</span></td><td>掌握是 per item / per space；总分无法驱动任何具体决策。</td></tr>
+      <tr><td>把自报当证据</td><td><span class="tag t-no">否决</span></td><td>学习者判断系统性失准（Bjork 2013）；自报只用于选起点，不传播。</td></tr>
+      <tr><td>用 AUC 作为主指标</td><td><span class="tag t-mod">修正</span></td><td>AUC 高但校准差会误导教学；主指标改为校准 + 决策命中 + 延迟效度。</td></tr>
+      <tr><td>跨空间自动迁移</td><td><span class="tag t-no">否决</span></td><td>作用域是隐私与效度承诺；跨空间必须显式提升。</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<!-- 14 -->
+<section id="risk">
+  <h2><span class="num">14</span>风险与开放问题</h2>
+
+  <table>
+    <thead><tr><th style="width:26%">风险</th><th>表现</th><th style="width:30%">缓解</th></tr></thead>
+    <tbody>
+      <tr><td>证据太稀疏</td><td>大量 unassessed，状态没用</td><td>诊断 + 复习 + 从工件抽取 B 级证据；显示“未测”而非猜。</td></tr>
+      <tr><td>B 级证据污染</td><td>一次误评移动状态</td><td>两条门槛 + 抽样人工审计 + 可撤销。</td></tr>
+      <tr><td>先修图错误</td><td>闭包把错误放大</td><td>violations 计数；结构可被用户与数据质疑。</td></tr>
+      <tr><td>概率层过早上线</td><td>“87%” 无法解释</td><td>校准门 + model_version + 区间 + inspector。</td></tr>
+      <tr><td>公平性</td><td>某些语言/背景被系统性低估</td><td>DIF 切片；跨机构迁移检验（<a href="https://arxiv.org/abs/2305.00927">2305.00927</a>）。</td></tr>
+      <tr><td>隐私</td><td>状态被用于高 stakes 决策</td><td>X1 政策；低置信不作为分级依据。</td></tr>
+    </tbody>
+  </table>
+
+  <h3>开放问题</h3>
+  <ol class="small">
+    <li>item 的粒度由谁定：LLM 起草、用户确认，还是课程结构映射？</li>
+    <li>先修图错误率多高时，闭包开始有害？需要多少 violation 才触发重构？</li>
+    <li>迁移题由谁生成、如何验证同构性？</li>
+    <li>B 级证据的两条门槛，是否应按题型区分？</li>
+    <li>复习间隔的默认值（7/30/90 天）在本产品数据上是否成立？</li>
+    <li>“用户异议”应作为多强的证据？是否会被人为刷高？</li>
+  </ol>
+</section>
+
+<!-- 15 -->
+<section id="refs">
+  <h2><span class="num">15</span>参考文献</h2>
+  <p class="small">arXiv 条目均于 2026-12-11 通过检索核对；经典文献（KST、BKT、ECD、效度）按作者与年份引用。</p>
+  <ol class="small">
+    <li>Corbett, A. T., &amp; Anderson, J. R. (1994). Knowledge tracing: Modeling the acquisition of procedural knowledge. <em>User Modeling and User-Adapted Interaction</em>, 4(4), 253–278.</li>
+    <li>Falmagne, J.-C., &amp; Doignon, J.-P. (2011). <em>Learning Spaces</em>. Springer.</li>
+    <li>Piech, C., et al. (2015). Deep Knowledge Tracing. <a href="https://arxiv.org/abs/1506.05908">1506.05908</a></li>
+    <li>Shen, S., et al. (2021). A Survey of Knowledge Tracing. <a href="https://arxiv.org/abs/2105.15106">2105.15106</a></li>
+    <li>Abdelrahman, G., et al. (2022). Knowledge Tracing: A Survey. <a href="https://arxiv.org/abs/2201.06953">2201.06953</a></li>
+    <li>Vie, J.-J. (2023). Deep Knowledge Tracing is an implicit dynamic multidimensional IRT model. <a href="https://arxiv.org/abs/2309.12334">2309.12334</a></li>
+    <li>Badrinath, A., et al. (2021). pyBKT. <a href="https://arxiv.org/abs/2105.00385">2105.00385</a></li>
+    <li>Pradhan, S., et al. (2026). StanBKT. <a href="https://arxiv.org/abs/2605.23048">2605.23048</a></li>
+    <li>Deonovic, B., et al. (2018). Learning meets Assessment: IRT and BKT. <a href="https://arxiv.org/abs/1803.05926">1803.05926</a></li>
+    <li>Sun, Y., et al. (2025). Hierarchical Bayesian Knowledge Tracing. <a href="https://arxiv.org/abs/2506.00057">2506.00057</a></li>
+    <li>Tschiatschek, S., et al. (2022). Equity and Fairness of Bayesian Knowledge Tracing. <a href="https://arxiv.org/abs/2205.02333">2205.02333</a></li>
+    <li>Yeung, C.-K. (2019). Deep-IRT. <a href="https://arxiv.org/abs/1904.11738">1904.11738</a></li>
+    <li>Sharpnack, J., et al. (2024). AutoIRT. <a href="https://arxiv.org/abs/2409.08823">2409.08823</a></li>
+    <li>Wang, F., et al. (2019). Neural Cognitive Diagnosis. <a href="https://arxiv.org/abs/1908.08733">1908.08733</a></li>
+    <li>Liu, S., et al. (2024). Inductive Cognitive Diagnosis. <a href="https://arxiv.org/abs/2404.11290">2404.11290</a></li>
+    <li>Wang, S., et al. (2024). Personalized Forgetting Mechanism. <a href="https://arxiv.org/abs/2404.12127">2404.12127</a></li>
+    <li>Lin, M., et al. (2025). MemoryKT. <a href="https://arxiv.org/abs/2508.08122">2508.08122</a></li>
+    <li>Jung, H., et al. (2024). CLST: Cold-Start Mitigation. <a href="https://arxiv.org/abs/2406.10296">2406.10296</a></li>
+    <li>Bhattacharjee, I., et al. (2025). Cold Start Problem: An Experimental Study. <a href="https://arxiv.org/abs/2505.21517">2505.21517</a></li>
+    <li>Bhattacharjee, I., et al. (2026). MAML-KT. <a href="https://arxiv.org/abs/2603.00137">2603.00137</a></li>
+    <li>Fu, L., et al. (2024). SINKT. <a href="https://arxiv.org/abs/2407.01245">2407.01245</a></li>
+    <li>Wang, Z., et al. (2025). LLM-KT. <a href="https://arxiv.org/abs/2502.02945">2502.02945</a></li>
+    <li>Li, H., et al. (2024). Explainable Few-shot Knowledge Tracing. <a href="https://arxiv.org/abs/2405.14391">2405.14391</a></li>
+    <li>Conati, C., et al. (2018). AI in Education needs interpretable machine learning. <a href="https://arxiv.org/abs/1807.00154">1807.00154</a></li>
+    <li>Wang, B., et al. (2025). MetaCQ: Open Learner Model. <a href="https://arxiv.org/abs/2512.01313">2512.01313</a></li>
+    <li>Abdi, S., et al. (2019). Multivariate Elo-based Learner Model. <a href="https://arxiv.org/abs/1910.12581">1910.12581</a></li>
+    <li>Cheng, W., et al. (2025). Uncertainty-aware Knowledge Tracing. <a href="https://arxiv.org/abs/2501.05415">2501.05415</a></li>
+    <li>Christie, S. T., et al. (2024). Uncertainty-preserving deep knowledge tracing. <a href="https://arxiv.org/abs/2407.17427">2407.17427</a></li>
+    <li>Mitton, J., et al. (2025). Knowing When to Defer: Selective Prediction. <a href="https://arxiv.org/abs/2509.21514">2509.21514</a></li>
+    <li>Borchers, C., et al. (2025). Disentangling Learning from Judgment. <a href="https://arxiv.org/abs/2512.23941">2512.23941</a></li>
+    <li>Fernsel, L., et al. (2024). Assessing the Auditability of AI-integrating Systems. <a href="https://arxiv.org/abs/2411.08906">2411.08906</a></li>
+    <li>Gao, L., et al. (2024). Fine-Tuned LLM for SRL. <a href="https://arxiv.org/abs/2407.20570">2407.20570</a></li>
+    <li>Zhang, L., et al. (2025). What Can Student-AI Dialogues Tell Us About SRL. <a href="https://arxiv.org/abs/2601.11576">2601.11576</a></li>
+    <li>Nagashima, T., et al. (2026). Warning About AI Fallibility Increases Help-Seeking. <a href="https://arxiv.org/abs/2606.03822">2606.03822</a></li>
+    <li>Gardner, J., et al. (2023). Cross-Institutional Transfer Learning. <a href="https://arxiv.org/abs/2305.00927">2305.00927</a></li>
+    <li>Bulut, O., et al. (2024). AI in Educational Measurement. <a href="https://arxiv.org/abs/2406.18900">2406.18900</a></li>
+    <li>Bjork, R. A., Dunlosky, J., &amp; Kornell, N. (2013). Self-regulated learning: Beliefs, techniques, and illusions. <em>Annual Review of Psychology</em>, 64, 417–444.</li>
+  </ol>
+</section>
+
+<div class="footer">
+  <p>Learner State 设计文档 v1 · 2026-12-11 · 基于当前工作树代码（<code>models/knowledge.py</code>、<code>ai/knowledge/state.py</code>）与 35 条 arXiv 检索。核心立场：没有校准，就不给概率；没有证据，就不改状态。</p>
+</div>
+
+</main>
+</body>
+</html>
