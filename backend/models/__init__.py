@@ -16,7 +16,12 @@ from models.free_course import (
     CourseUnit,
 )
 from models.free_course_session import FreeCourseSession
-from models.knowledge import KnowledgeEdge, KnowledgeEvidence, KnowledgeItem
+from models.knowledge import (
+    KnowledgeEdge,
+    KnowledgeEvidence,
+    KnowledgeEvidenceFeature,
+    KnowledgeItem,
+)
 from models.method_episode import MethodEpisode
 from models.notification import Notification
 from models.payment import CreditLedger, Payment, PaymentWebhookEvent
@@ -58,6 +63,7 @@ __all__ = [
     "DesmosGraph",
     "KnowledgeEdge",
     "KnowledgeEvidence",
+    "KnowledgeEvidenceFeature",
     "KnowledgeItem",
     "Notification",
     "Page",

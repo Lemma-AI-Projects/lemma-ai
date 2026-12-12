@@ -14,6 +14,7 @@ If these pass, the instrument is honest. If they fail, the brief is lying.
 from __future__ import annotations
 
 import random
+from datetime import UTC, datetime, timedelta
 
 from ai.knowledge import (
     B_LEVEL_MIN_EVIDENCE,
@@ -412,3 +413,73 @@ def test_a_user_confirmed_edge_counts_counterexamples_but_is_never_retired():
     # The same evidence on a machine-drafted edge does retire it — the immunity
     # is the person's, not the evidence's.
     assert revise(structure_with(AB), two_counterexamples()).edges == ()
+
+
+# --- 12 · P1 evidence dimensions: attempt collapses, transfer does not ------
+
+
+def moment(days_ago: float = 0.0) -> datetime:
+    return datetime(2026, 12, 12, 9, 0, tzinfo=UTC) - timedelta(days=days_ago)
+
+
+def test_two_rows_claiming_one_attempt_count_once():
+    first = Evidence(
+        item_id="a", verdict=Verdict.CORRECT, created_at=moment(2), attempt_no=1
+    )
+    duplicate = Evidence(
+        item_id="a", verdict=Verdict.CORRECT, created_at=moment(1), attempt_no=1
+    )
+    state = derive_state(ITEMS, CHAIN, [first, duplicate])
+    # One attempt = one record, however many writes it took.
+    assert state.statuses["a"].evidence_count == 1
+    # And the collapse is reported, because a duplicate write is an upstream bug.
+    assert state.duplicate_attempts == 1
+    # The earliest write is the one that survives.
+    assert state.statuses["a"].last_confirmed_at == moment(2)
+
+
+def test_rows_without_a_stated_attempt_are_never_merged():
+    plain = [correct("a"), correct("a")]
+    state = state_of(plain)
+    assert state.statuses["a"].evidence_count == 2
+    assert state.duplicate_attempts == 0
+
+
+def test_attempt_collapse_is_order_independent():
+    first = Evidence(
+        item_id="a", verdict=Verdict.CORRECT, created_at=moment(3), attempt_no=2
+    )
+    later = Evidence(
+        item_id="a", verdict=Verdict.CORRECT, created_at=moment(1), attempt_no=2
+    )
+    forward = derive_state(ITEMS, CHAIN, [first, later])
+    backward = derive_state(ITEMS, CHAIN, [later, first])
+    assert forward.statuses["a"].evidence_count == backward.statuses["a"].evidence_count == 1
+    assert forward.statuses["a"].last_confirmed_at == backward.statuses["a"].last_confirmed_at
+
+
+def test_an_exact_tie_in_one_attempt_resolves_to_the_negative_reading():
+    stamp = moment(1)
+    yes = Evidence(item_id="a", verdict=Verdict.CORRECT, created_at=stamp, attempt_no=1)
+    no = Evidence(item_id="a", verdict=Verdict.INCORRECT, created_at=stamp, attempt_no=1)
+    for order in ([yes, no], [no, yes]):
+        state = derive_state(ITEMS, CHAIN, order)
+        assert state.value("a") is StateValue.NOT_MASTERED
+        assert state.duplicate_attempts == 1
+
+
+def test_transfer_is_carried_without_moving_the_state():
+    plain = derive_state(ITEMS, CHAIN, [correct("a")])
+    transferred = derive_state(
+        ITEMS, CHAIN, [Evidence(item_id="a", verdict=Verdict.CORRECT, transfer=True)]
+    )
+    assert transferred.value("a") is plain.value("a") is StateValue.MASTERED
+    assert transferred.statuses["a"].evidence_count == plain.statuses["a"].evidence_count
+
+
+def test_attempt_numbers_that_differ_are_different_attempts():
+    first = Evidence(item_id="a", verdict=Verdict.CORRECT, created_at=moment(3), attempt_no=1)
+    second = Evidence(item_id="a", verdict=Verdict.CORRECT, created_at=moment(2), attempt_no=2)
+    state = derive_state(ITEMS, CHAIN, [first, second])
+    assert state.statuses["a"].evidence_count == 2
+    assert state.duplicate_attempts == 0

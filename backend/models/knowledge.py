@@ -223,3 +223,64 @@ class KnowledgeEvidence(Base):
     created_at: Mapped[datetime] = mapped_column(
         TIMESTAMP(timezone=True), nullable=False, server_default=func.now()
     )
+
+
+class KnowledgeEvidenceFeature(Base):
+    """The time/attempt/transfer facts about one evidence row (§11 `evidence_feature`).
+
+    **Why a side table rather than five more columns.** Two of these fields are
+    genuinely optional *statements*, and the difference between "not a transfer"
+    and "nobody recorded whether it was a transfer" is the difference between a
+    fact and a guess — §05's whole argument. A nullable column cannot say which one
+    it is; the presence of a row can. Old evidence simply has no row here, and every
+    reader must treat that as "unknown", not as defaults.
+
+    **One row per evidence row, and the key says so**: `evidence_id` is the primary
+    key, so a second feature row for the same evidence cannot exist — enforced by
+    the schema rather than by a check in a service.
+
+    **What is deliberately not here:** `delay_hours`. Delay is the difference
+    between this row's `created_at` and the item's previous one, i.e. a function of
+    the append-only stream. Storing it would be storing a derived value, and a
+    derived value in a column is a second source of truth that drifts the first
+    time a row is backfilled.
+
+    **Nothing here changes the three-value state.** `attempt_no` is the one field
+    the derivation reads (to stop one attempt being counted twice); `transfer`,
+    `elapsed_ms` and `hint_level` are carried for calibration that has not been
+    earned yet — see `ai/knowledge/state.py`'s `Evidence`.
+    """
+
+    __tablename__ = "knowledge_evidence_features"
+    __table_args__ = (
+        CheckConstraint(
+            "attempt_no is null or attempt_no >= 1",
+            name="ck_knowledge_evidence_features_attempt_no",
+        ),
+        CheckConstraint(
+            "elapsed_ms is null or elapsed_ms >= 0",
+            name="ck_knowledge_evidence_features_elapsed_ms",
+        ),
+        CheckConstraint(
+            "hint_level is null or hint_level >= 0",
+            name="ck_knowledge_evidence_features_hint_level",
+        ),
+    )
+
+    evidence_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("knowledge_evidence.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    #: Which try at this item the row records. Nullable means "not stated", and
+    #: the derivation will never merge an unstated attempt.
+    attempt_no: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    #: Nullable on purpose: `false` is a claim ("this was a repeat"), `null` is
+    #: silence. A NOT NULL default would let the schema answer a question the
+    #: caller never addressed.
+    transfer: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    elapsed_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    hint_level: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        TIMESTAMP(timezone=True), nullable=False, server_default=func.now()
+    )

@@ -136,6 +136,13 @@ class Outcome:
     item_label: str | None = None
     independent: bool = True
     hint_used: bool = False
+    # P1 dimensions (§05). All optional, and `None` means "the surface did not
+    # know", which is different from the falsy default — a surface that only
+    # tracked attempts must not end up asserting "this was not a transfer".
+    attempt_no: int | None = None
+    transfer: bool | None = None
+    elapsed_ms: int | None = None
+    hint_level: int | None = None
 
 
 async def admit_outcome(
@@ -169,6 +176,10 @@ async def admit_outcome(
             hint_used=outcome.hint_used,
             reasoning=outcome.reasoning,
             response_ref=provenance.to_ref(),
+            attempt_no=outcome.attempt_no,
+            transfer=outcome.transfer,
+            elapsed_ms=outcome.elapsed_ms,
+            hint_level=outcome.hint_level,
         ),
     )
 

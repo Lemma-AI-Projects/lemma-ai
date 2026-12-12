@@ -197,6 +197,29 @@ class Structure:
 
 @dataclass(frozen=True)
 class Evidence:
+    """One record of one interaction step.
+
+    The first six fields are the original contract (which item, what verdict, how
+    obtained, when). The last four are P1's evidence dimensions —
+    `learner-state-design.html` §05 — and each is placed deliberately:
+
+      * `attempt_no` is the **only** one that changes the derivation: two rows
+        claiming the same attempt are one attempt written twice, so they are
+        collapsed to one (see `_collapse_attempts`). Absent means "not stated",
+        which is *not* the same as "first attempt": unlabelled rows are never
+        merged, or every unlabelled success would collapse into one record.
+      * `transfer` marks an isomorphic new situation rather than a repeat of the
+        same problem; `None` means nobody said, and that is deliberately not the
+        same as `False`. It is carried and counted, and it does **not** move the
+        three-value state — §05 is explicit that new dimensions only affect the
+        folding *after* admission, and there is no calibration data yet to justify
+        weighting a transfer success differently. Turning it into a rule is an L2
+        decision with a Brier gate in front of it.
+      * `elapsed_ms` and `hint_level` are recorded for the same future use: timing
+        and hint depth are what a calibrated model would learn from, and today they
+        are facts on a row rather than inputs to a decision.
+    """
+
     item_id: str
     verdict: Verdict
     tier: Tier = Tier.A
@@ -204,6 +227,10 @@ class Evidence:
     hint_used: bool = False
     reasoning: str | None = None
     created_at: datetime | None = None
+    attempt_no: int | None = None
+    transfer: bool | None = None
+    elapsed_ms: int | None = None
+    hint_level: int | None = None
 
 
 @dataclass
@@ -236,6 +263,11 @@ class KnowledgeState:
     overridden_ids: list[str] = field(default_factory=list)
     # Evidence that named an unknown or retired item. Diagnostic only.
     ignored_evidence: int = 0
+    # Records that claimed an attempt another row already claimed, and were
+    # therefore not counted twice. Surfaced rather than silently dropped: a
+    # duplicate write is an upstream bug, and the number going up is how anyone
+    # finds out.
+    duplicate_attempts: int = 0
 
     def value(self, item_id: str) -> StateValue:
         status = self.statuses.get(item_id)
@@ -352,19 +384,72 @@ def admit(evidence: Evidence) -> AdmissionResult:
     )
 
 
+def _stamp(moment: datetime | None) -> datetime:
+    """One clock for the collapse rule: naive rows are read as UTC, undated rows
+    sort last. Mixing aware and naive makes comparison raise rather than mis-sort,
+    and a crash inside the derivation is worse than any ordering."""
+    if moment is None:
+        return datetime.max.replace(tzinfo=UTC)
+    return moment if moment.tzinfo is not None else moment.replace(tzinfo=UTC)
+
+
+def _verdict_rank(verdict: Verdict) -> int:
+    """Tie-break inside one attempt: the negative reading wins, which is the same
+    conservative choice `_direct_assignments` makes for conflicting records."""
+    if verdict is Verdict.INCORRECT:
+        return 0
+    if verdict is Verdict.CORRECT:
+        return 1
+    return 2
+
+
+def _collapse_attempts(evidence: Sequence[Evidence]) -> tuple[list[Evidence], int]:
+    """One attempt is one record.
+
+    `attempt_no` is stated per item by whoever wrote the row. Two rows claiming the
+    same attempt are the same interaction written twice, and counting both would
+    double its weight — a bug that looks like diligence.
+
+    Which one survives cannot depend on input order, so it is decided by a value,
+    not a position: the earliest write; on an exact tie, the negative verdict
+    (`_verdict_rank`). Rows without an `attempt_no` are never collapsed — "not
+    stated" must not be read as "attempt 1".
+    """
+    kept: dict[tuple[str, int], tuple[tuple[datetime, int], Evidence]] = {}
+    unstamped: list[Evidence] = []
+    collapsed = 0
+    for row in evidence:
+        if row.attempt_no is None:
+            unstamped.append(row)
+            continue
+        key = (row.item_id, row.attempt_no)
+        rank = (_stamp(row.created_at), _verdict_rank(row.verdict))
+        current = kept.get(key)
+        if current is None:
+            kept[key] = (rank, row)
+            continue
+        collapsed += 1
+        if rank < current[0]:
+            kept[key] = (rank, row)
+    return [row for _rank, row in kept.values()] + unstamped, collapsed
+
+
 def _direct_assignments(
     items: Sequence[Item],
     evidence: Sequence[Evidence],
-) -> tuple[dict[str, StateValue], dict[str, ItemStatus], int]:
+) -> tuple[dict[str, StateValue], dict[str, ItemStatus], int, int]:
     """Filter evidence and fold it into one value per item.
 
-    Returns (direct values, per-item bookkeeping, count of ignored evidence).
+    Returns (direct values, per-item bookkeeping, ignored count, collapsed
+    attempts). The fourth number exists so "we saw two rows and counted one" is
+    observable instead of being an invisible favour.
     """
     known = {item.id for item in items if item.active}
     admissible = [e for e in evidence if is_evidence_admissible(e)]
     ignored = len(evidence) - len(admissible)
     ignored += sum(1 for e in admissible if e.item_id not in known)
     admissible = [e for e in admissible if e.item_id in known]
+    admissible, collapsed = _collapse_attempts(admissible)
 
     by_item: dict[str, list[Evidence]] = {}
     for ev in admissible:
@@ -403,7 +488,7 @@ def _direct_assignments(
             evidence_count=len(counting),
             last_confirmed_at=max(stamps) if stamps else None,
         )
-    return direct, bookkeeping, ignored
+    return direct, bookkeeping, ignored, collapsed
 
 
 def _upward_negative_closure(
@@ -458,7 +543,7 @@ def derive_state(
         e for e in edges if e.prerequisite_id in active_ids and e.dependent_id in active_ids
     ]
 
-    direct, bookkeeping, ignored = _direct_assignments(items, evidence)
+    direct, bookkeeping, ignored, collapsed = _direct_assignments(items, evidence)
 
     negative = _upward_negative_closure(direct, live_edges)
     positive = _downward_positive_closure(direct, live_edges, excluded=negative)
@@ -504,6 +589,7 @@ def derive_state(
         violations=violations,
         overridden_ids=overridden,
         ignored_evidence=ignored,
+        duplicate_attempts=collapsed,
     )
 
 

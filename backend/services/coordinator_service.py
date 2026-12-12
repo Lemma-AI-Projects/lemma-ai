@@ -179,7 +179,13 @@ async def _active_episode(
 
 
 def _previous_value(
-    items: list, edges: list, evidence: list, *, item_id: str, exclude_evidence_id
+    items: list,
+    edges: list,
+    evidence: list,
+    features: dict,
+    *,
+    item_id: str,
+    exclude_evidence_id,
 ) -> str:
     """What the focus item's value was BEFORE this event's evidence landed.
 
@@ -195,8 +201,13 @@ def _previous_value(
     """
     excluded = _as_uuid(exclude_evidence_id)
     without = [row for row in evidence if excluded is None or row.id != excluded]
+    # The feature rows must ride along. Without them this "before" state would
+    # count two rows claiming one attempt while the current state counts one —
+    # and the difference would be reported as a lapse that never happened. The
+    # derivation and the counterfactual have to differ in exactly one thing: the
+    # excluded row.
     domain_items, domain_edges, domain_evidence = knowledge_service.to_domain(
-        items, edges, without
+        items, edges, without, features
     )
     # The same *revision* the current state went through (`knowledge_service.
     # compute_state`), over the same structure and a shorter evidence list. What
@@ -295,6 +306,7 @@ async def build_snapshot(
     evidence = await knowledge_service.list_evidence(
         db, project_id=project_id, user_id=user_id
     )
+    features = await knowledge_service.list_features(db, [row.id for row in evidence])
     labels = {str(row.id): row.label for row in items}
 
     # Which moment this event is about, and what is already in progress. Both are
@@ -326,6 +338,7 @@ async def build_snapshot(
                 items,
                 edges,
                 evidence,
+                features,
                 item_id=focus_id,
                 exclude_evidence_id=_event_evidence_id(
                     event, evidence, focus_id=focus_id

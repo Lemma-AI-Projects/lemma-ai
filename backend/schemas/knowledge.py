@@ -83,7 +83,14 @@ class KnowledgeStructureOut(_Camel):
 
 
 class KnowledgeEvidenceIn(_Camel):
-    """One piece of evidence. The only write path into Learner State."""
+    """One piece of evidence. The only write path into Learner State.
+
+    The four P1 fields at the bottom are *optional statements*, and absent is not
+    the same as the default: `transfer=None` means "nobody said", while `False`
+    means "this was a repeat of the same problem". A surface that does not know
+    must leave it out rather than send `false`, or the record would claim a fact
+    its author never established.
+    """
 
     project_id: uuid.UUID
     # Either identify the item directly, or name it and let the service resolve
@@ -97,6 +104,14 @@ class KnowledgeEvidenceIn(_Camel):
     # Mandatory for tier B: an unreviewable rubric call is not evidence.
     reasoning: str | None = None
     response_ref: dict[str, Any] | None = None
+    # --- P1 evidence dimensions (§05) -------------------------------------
+    #: Which try at this item. Two rows with the same number are one attempt and
+    #: are counted once; absent means the surface did not track attempts.
+    attempt_no: int | None = Field(default=None, ge=1)
+    #: Isomorphic new situation, rather than a repeat of the same problem.
+    transfer: bool | None = None
+    elapsed_ms: int | None = Field(default=None, ge=0)
+    hint_level: int | None = Field(default=None, ge=0)
 
 
 class KnowledgeEvidenceOut(_Camel):
@@ -110,6 +125,12 @@ class KnowledgeEvidenceOut(_Camel):
     hint_used: bool
     reasoning: str | None = None
     created_at: datetime
+    #: Echoed back exactly as recorded, so a caller can see that "not stated"
+    #: survived as "not stated" instead of being defaulted somewhere on the way.
+    attempt_no: int | None = None
+    transfer: bool | None = None
+    elapsed_ms: int | None = None
+    hint_level: int | None = None
 
 
 class KnowledgeImportIn(_Camel):
@@ -213,3 +234,136 @@ class LearningBriefOut(_Camel):
             if value:
                 wire[key] = value
         return wire
+
+
+class ReviewItemOut(_Camel):
+    """One re-check the queue is proposing — with every fact behind its position.
+
+    `reasons` is shown verbatim by the inspector and contains only counts and
+    dates. There is deliberately no probability field: §0.5 of the design forbids
+    an uncalibrated number, and a `score` alone would be read as one, which is why
+    it is a *rank* (unitless, only comparable within this queue) rather than a
+    percentage.
+    """
+
+    id: uuid.UUID
+    label: str
+    last_confirmed_at: datetime | None = None
+    interval_days: int
+    due_at: datetime
+    overdue_days: float
+    dependents: int
+    difficulty: float
+    score: float
+    evidence_count: int
+    reasons: list[str] = Field(default_factory=list)
+
+
+class UnschedulableOut(_Camel):
+    """A mastered item the queue cannot date, and the reason.
+
+    Returned rather than dropped so "we did not schedule this" is visible instead
+    of looking like "it did not need reviewing".
+    """
+
+    id: uuid.UUID
+    label: str
+    reason: str
+
+
+class ReviewQueueOut(_Camel):
+    """Today's re-checks. A read: nothing here changes a state.
+
+    `notMastered` and `unassessed` are counts, not lists: those items belong to
+    "what to learn", which is the brief's job. Merging them here is how a review
+    queue quietly becomes a second curriculum.
+    """
+
+    project_id: uuid.UUID
+    generated_at: datetime
+    items: list[ReviewItemOut] = Field(default_factory=list)
+    unschedulable: list[UnschedulableOut] = Field(default_factory=list)
+    not_mastered: int = 0
+    unassessed: int = 0
+    deferred: int = 0
+    due_total: int = 0
+
+
+class ItemEvidenceOut(_Camel):
+    """One record behind an item's conclusion, with the facts around it.
+
+    This is the row §06's state card is built from: verdict and how it was
+    obtained (the two things that decide whether it counted), plus the P1
+    dimensions when the surface recorded them. `counted` is derived — it says
+    whether this row entered the fold — so the UI never has to re-implement
+    `is_evidence_admissible` in TypeScript and get it subtly wrong.
+    """
+
+    id: uuid.UUID
+    verdict: Verdict
+    tier: EvidenceTier
+    independent: bool
+    hint_used: bool
+    reasoning: str | None = None
+    created_at: datetime
+    counted: bool
+    attempt_no: int | None = None
+    transfer: bool | None = None
+    elapsed_ms: int | None = None
+    hint_level: int | None = None
+
+
+class ItemNeighborOut(_Camel):
+    """A prerequisite or a dependent, with its own derived value.
+
+    Values are included because "why is this not mastered" is almost always a
+    question about a neighbour: either a prerequisite is missing, or a dependent
+    pulled it down.
+    """
+
+    id: uuid.UUID
+    label: str
+    value: StateValue
+
+
+class ItemReviewOut(_Camel):
+    """When this item is due again, or why it cannot be scheduled.
+
+    Exactly the facts the queue orders by, for one item. `due_at` and `overdue_days`
+    are null when the item is mastered without a confirmation (inferred) or is not
+    mastered at all — in both cases `reason` says which.
+    """
+
+    schedulable: bool
+    interval_days: int | None = None
+    due_at: datetime | None = None
+    overdue_days: float | None = None
+    stale: bool = False
+    reason: str | None = None
+
+
+class ItemDetailOut(_Camel):
+    """The read-only inspector for one item (§11).
+
+    Read-only is the requirement, not an omission: §12 puts "inspector 只读" in P1,
+    and the correction channel (`POST /state/correct`) is deliberately later —
+    a user override that writes evidence needs its own evidence model, or "我有异议"
+    becomes a way to move a state by asserting.
+    """
+
+    project_id: uuid.UUID
+    item: KnowledgeItemOut
+    value: StateValue
+    origin: StateOrigin | None = None
+    evidence_count: int = 0
+    last_confirmed_at: datetime | None = None
+    evidence: list[ItemEvidenceOut] = Field(default_factory=list)
+    #: Records that named this item but never entered the fold, and why — the
+    #: answer to "I answered it, why is it still unassessed".
+    uncounted: list[ItemEvidenceOut] = Field(default_factory=list)
+    prerequisites: list[ItemNeighborOut] = Field(default_factory=list)
+    dependents: list[ItemNeighborOut] = Field(default_factory=list)
+    #: Prerequisite edges this item contradicts, as `(prerequisite, dependent)`.
+    violations: list[tuple[uuid.UUID, uuid.UUID]] = Field(default_factory=list)
+    review: ItemReviewOut
+    generated_at: datetime

@@ -45,6 +45,7 @@ from ai.knowledge import (
 from models import (
     KnowledgeEdge,
     KnowledgeEvidence,
+    KnowledgeEvidenceFeature,
     KnowledgeItem,
     Project,
 )
@@ -125,10 +126,58 @@ async def list_evidence(
     return list(result.scalars().all())
 
 
+async def list_features(
+    db: AsyncSession, evidence_ids: list[uuid.UUID]
+) -> dict[str, KnowledgeEvidenceFeature]:
+    """Feature rows for these evidence ids, keyed by `str(evidence_id)`.
+
+    One query for the whole set rather than a lazy relationship per row: the
+    derivation needs all of them at once, and `lazy="select"` on an async session
+    raises at the first attribute access instead of loading anything.
+
+    A missing key is meaningful — it means "no features were recorded for this
+    row", which `to_domain` turns into `attempt_no=None` rather than a default.
+    """
+    if not evidence_ids:
+        return {}
+    result = await db.execute(
+        select(KnowledgeEvidenceFeature).where(
+            KnowledgeEvidenceFeature.evidence_id.in_(evidence_ids)
+        )
+    )
+    return {str(row.evidence_id): row for row in result.scalars().all()}
+
+
+def _feature_row(
+    evidence_id: uuid.UUID, payload: KnowledgeEvidenceIn
+) -> KnowledgeEvidenceFeature | None:
+    """The side row, or None when the surface stated nothing.
+
+    None rather than an empty row: an empty row would assert "not a transfer, no
+    attempt", and §05's whole point is that those two states of knowledge are
+    different. Only a caller that actually said something gets a row.
+    """
+    if (
+        payload.attempt_no is None
+        and payload.transfer is None
+        and payload.elapsed_ms is None
+        and payload.hint_level is None
+    ):
+        return None
+    return KnowledgeEvidenceFeature(
+        evidence_id=evidence_id,
+        attempt_no=payload.attempt_no,
+        transfer=payload.transfer,
+        elapsed_ms=payload.elapsed_ms,
+        hint_level=payload.hint_level,
+    )
+
+
 def to_domain(
     items: list[KnowledgeItem],
     edges: list[KnowledgeEdge],
     evidence: list[KnowledgeEvidence],
+    features: dict[str, KnowledgeEvidenceFeature] | None = None,
 ) -> tuple[list[Item], list[Edge], list[Evidence]]:
     """ORM rows -> the pure records `ai/knowledge/state` works on.
 
@@ -136,6 +185,11 @@ def to_domain(
     detail: anything that needs to run the derivation over a *subset* of the
     evidence (the Coordinator recomputes the value an item had before the newest
     record) must not re-implement it and drift.
+
+    `features` is keyed by `str(evidence.id)` and may be partial. A missing entry
+    becomes `attempt_no=None`, which the derivation reads as "not stated" and
+    never merges — the difference between a fact and a guess, kept intact all the
+    way from the side table to the fold.
     """
     domain_items = [
         Item(id=str(row.id), label=row.label, active=row.status == "active")
@@ -155,19 +209,27 @@ def to_domain(
         )
         for row in edges
     ]
-    domain_evidence = [
-        Evidence(
-            item_id=str(row.item_id),
-            verdict=Verdict(row.verdict),
-            tier=Tier(row.tier),
-            independent=row.independent,
-            hint_used=row.hint_used,
-            reasoning=row.reasoning,
-            created_at=row.created_at,
+    lookup = features or {}
+    domain_evidence = []
+    for row in evidence:
+        if row.item_id is None:
+            continue
+        feature = lookup.get(str(row.id))
+        domain_evidence.append(
+            Evidence(
+                item_id=str(row.item_id),
+                verdict=Verdict(row.verdict),
+                tier=Tier(row.tier),
+                independent=row.independent,
+                hint_used=row.hint_used,
+                reasoning=row.reasoning,
+                created_at=row.created_at,
+                attempt_no=feature.attempt_no if feature else None,
+                transfer=feature.transfer if feature else None,
+                elapsed_ms=feature.elapsed_ms if feature else None,
+                hint_level=feature.hint_level if feature else None,
+            )
         )
-        for row in evidence
-        if row.item_id is not None
-    ]
     return domain_items, domain_edges, domain_evidence
 
 
@@ -207,7 +269,10 @@ async def compute_state(
     items = await list_items(db, project_id=project_id)
     edges = await list_edges(db, project_id=project_id)
     evidence = await list_evidence(db, project_id=project_id, user_id=user_id)
-    domain_items, domain_edges, domain_evidence = to_domain(items, edges, evidence)
+    features = await list_features(db, [row.id for row in evidence])
+    domain_items, domain_edges, domain_evidence = to_domain(
+        items, edges, evidence, features
+    )
     structure = Structure(items=tuple(domain_items), edges=tuple(domain_edges))
     # Persist first: the counts `revise` is about to act on are the ones the row
     # will hold, so a caller reading the rows right after this sees the same
@@ -672,6 +737,14 @@ async def record_evidence(
         response_ref=payload.response_ref,
     )
     db.add(row)
+    # Flush for the id, then attach the feature row in the same transaction: an
+    # evidence row whose features failed to land would claim "nothing stated" about
+    # an attempt the caller did state, and that difference is what §05 forbids
+    # losing.
+    await db.flush()
+    feature = _feature_row(row.id, payload)
+    if feature is not None:
+        db.add(feature)
     await db.commit()
     await db.refresh(row)
     return KnowledgeEvidenceOut(
@@ -685,6 +758,13 @@ async def record_evidence(
         hint_used=row.hint_used,
         reasoning=row.reasoning,
         created_at=row.created_at,
+        # Echo the statements that were actually recorded. A caller that sent no
+        # `transfer` gets `None` back, not `false` — the round-trip must not upgrade
+        # silence into a fact.
+        attempt_no=feature.attempt_no if feature else None,
+        transfer=feature.transfer if feature is not None else None,
+        elapsed_ms=feature.elapsed_ms if feature else None,
+        hint_level=feature.hint_level if feature else None,
     )
 
 
