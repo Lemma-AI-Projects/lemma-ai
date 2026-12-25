@@ -52,19 +52,6 @@ from seria.reactions import (
     evaluate_evidence_reaction,
 )
 from seria.slice import DEFAULT_SERIA_SLICE_MAX_CHARS, render_seria_slice
-from seria.store import (
-    clear_space_dirty_flags,
-    commit_patches,
-    count_offline_replans_today,
-    create_proposal,
-    list_dirty_candidate_spaces,
-    list_proposals,
-    list_revisions,
-    load_state,
-    mark_space_dirty,
-    resolve_proposal,
-    undo_revision,
-)
 from seria.types import (
     MAX_ACTIVE_TRACKS,
     MAX_DETOUR_DEPTH,
@@ -178,3 +165,27 @@ __all__ = [
     "undo_revision",
     "validate_chunk_payload",
 ]
+
+_STORE_EXPORTS = frozenset(
+    {
+        "clear_space_dirty_flags",
+        "commit_patches",
+        "count_offline_replans_today",
+        "create_proposal",
+        "list_dirty_candidate_spaces",
+        "list_proposals",
+        "list_revisions",
+        "load_state",
+        "mark_space_dirty",
+        "resolve_proposal",
+        "undo_revision",
+    }
+)
+
+
+def __getattr__(name: str):
+    if name in _STORE_EXPORTS:
+        from seria import store
+
+        return getattr(store, name)
+    raise AttributeError(f"module 'seria' has no attribute {name!r}")
