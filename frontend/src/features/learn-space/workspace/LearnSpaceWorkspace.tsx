@@ -26,6 +26,14 @@ import type {
 import { HomeSettingsDialog } from '@/features/home/HomeSettingsDialog'
 import { useActiveGoalQuery } from '@/features/learn-space/goal/goalApi'
 import { goalLine } from '@/features/learn-space/goal/goalText'
+import { SeriaGridOrientationPanel } from '@/features/learn-space/seria/SeriaGridOrientationPanel'
+import {
+  useCreateTrackMutation,
+  useExpandSeriaMutation,
+  useResolveProposalMutation,
+  useSeriaGridProjectionQuery,
+  useSeriaQuery,
+} from '@/features/learn-space/seria/seriaApi'
 import { ConversationPanel } from './ConversationPanel'
 import { childrenOf } from './gridGroups'
 import { WorkspaceCanvas } from './WorkspaceCanvas'
@@ -136,6 +144,16 @@ export function LearnSpaceWorkspace({
   const renamePage = useRenamePageMutation(projectId ?? '')
   const deletePage = useDeletePageMutation(projectId ?? '')
   const uploadMaterial = useUploadMaterialMutation(projectId ?? '')
+
+  // Seria P3 Grid 3-Orientation projection + governance hooks (disabled on mock preview pages)
+  const seriaQuery = useSeriaQuery(projectId)
+  const seriaGridQuery = useSeriaGridProjectionQuery(projectId)
+  const expandSeria = useExpandSeriaMutation(projectId ?? '')
+  const createTrack = useCreateTrackMutation(projectId ?? '')
+  const resolveProposal = useResolveProposalMutation(projectId ?? '')
+  const [seriaGridError, setSeriaGridError] = useState<string | null>(null)
+  const isSeriaGridBusy =
+    expandSeria.isPending || createTrack.isPending || resolveProposal.isPending
 
   // 空间名旁边那一行方位。没有目标（或还没读到）时是 null —— 顶栏就什么都不加，
   // 而不是显示一句"还没有目标"：那属于简报，不属于标题栏。
@@ -337,7 +355,40 @@ export function LearnSpaceWorkspace({
                     ) : null}
                   </div>
                 )}
-                <div className="min-h-0 flex-1">
+                <div className="min-h-0 flex-1 overflow-y-auto">
+                  {projectId && !openFolder && (
+                    <div className="mx-auto w-full max-w-[1180px] px-9 pt-6">
+                      <SeriaGridOrientationPanel
+                        projection={seriaGridQuery.data}
+                        pendingProposals={seriaQuery.data?.pendingProposals ?? []}
+                        isLoading={seriaGridQuery.isPending}
+                        isBusy={isSeriaGridBusy}
+                        errorText={seriaGridError}
+                        onOpenFocus={onOpenFocus ? () => onOpenFocus() : undefined}
+                        onExpandMilestone={(milestoneId) => {
+                          setSeriaGridError(null)
+                          expandSeria.mutate(milestoneId ?? null, {
+                            onError: () => setSeriaGridError('展开下一阶段失败，请稍后重试。'),
+                          })
+                        }}
+                        onCreateTrack={(input) => {
+                          setSeriaGridError(null)
+                          createTrack.mutate(input, {
+                            onError: () => setSeriaGridError('新建轨道失败（请确认未超过 3 条活跃轨道上限）。'),
+                          })
+                        }}
+                        onResolveProposal={(proposalId, decision, note) => {
+                          setSeriaGridError(null)
+                          resolveProposal.mutate(
+                            { proposalId, decision, note },
+                            {
+                              onError: () => setSeriaGridError('处理提案失败，请刷新后重试。'),
+                            }
+                          )
+                        }}
+                      />
+                    </div>
+                  )}
                   <WorkspaceGrid
                     pages={visiblePages}
                     isLoading={Boolean(projectId) && pagesQuery.isPending}

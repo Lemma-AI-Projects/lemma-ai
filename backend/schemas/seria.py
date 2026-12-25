@@ -10,10 +10,13 @@ from pydantic import BaseModel, ConfigDict, Field
 from pydantic.alias_generators import to_camel
 
 from seria.frontier import ReadyFrontierItem, TrackHorizonStatus
+from seria.precheck import PrecheckDecisionKind
 from seria.types import (
     ActorKind,
     AutonomyLevel,
     Checkpoint,
+    ChunkDraft,
+    Priority,
     ProposalRecord,
     RevisionRecord,
     SeriaChunk,
@@ -129,3 +132,32 @@ class SeriaDetourIn(_CamelModel):
 class SeriaProposalsOut(_CamelModel):
     space_id: uuid.UUID
     proposals: list[ProposalRecord]
+
+
+class SeriaCreateTrackIn(_CamelModel):
+    """Create a secondary `exploration` or `review` track (V11 cap: <= 3 active tracks)."""
+
+    kind: Literal["exploration", "review"]
+    title: str = Field(min_length=1, max_length=120)
+    priority: Priority = "normal"
+    initial_chunks: list[ChunkDraft] = Field(default_factory=list)
+
+
+class SeriaReplanCheckIn(_CamelModel):
+    """On-demand offline precheck / replan trigger for a Space."""
+
+    dry_run: bool = False
+    ignore_grace: bool = False
+
+
+class SeriaReplanCheckOut(_CamelModel):
+    decision: PrecheckDecisionKind
+    reason: str
+    llm_called: bool
+    applied: bool
+    escalated_to_proposal: bool = False
+    dirty_flags_cleared: bool = False
+    revision: int
+    proposal: ProposalRecord | None = None
+    target_track_ids: list[str] = Field(default_factory=list)
+    snapshot: SeriaSnapshotOut

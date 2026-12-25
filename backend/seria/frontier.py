@@ -234,8 +234,10 @@ def rolling_horizon_status(
     return statuses
 
 
-def _chunk_brief(chunk: SeriaChunk) -> dict[str, Any]:
-    return {
+def _chunk_brief(
+    chunk: SeriaChunk, *, track_kind: str | None = None
+) -> dict[str, Any]:
+    brief: dict[str, Any] = {
         "id": chunk.id,
         "trackId": chunk.track_id,
         "parentId": chunk.parent_id,
@@ -253,9 +255,46 @@ def _chunk_brief(chunk: SeriaChunk) -> dict[str, Any]:
         "presentationKind": chunk.presentation_kind,
         "horizonTier": chunk.horizon_tier,
         "kpRefs": list(chunk.kp_refs),
+        "createdRevision": chunk.created_revision,
         "updatedRevision": chunk.updated_revision,
         "hasCheckpoint": chunk.checkpoint is not None,
+        "isDetour": chunk.detour_of is not None,
     }
+    if track_kind is not None:
+        brief["trackKind"] = track_kind
+    return brief
+
+
+def _track_summaries(state: SeriaState) -> list[dict[str, Any]]:
+    horizon_by_track = {
+        h.track_id: h for h in rolling_horizon_status(state)
+    }
+    out: list[dict[str, Any]] = []
+    for track in sorted(
+        state.tracks.values(),
+        key=lambda t: (_TRACK_KIND_RANK[t.kind], _PRIORITY_RANK[t.priority], t.id),
+    ):
+        t_chunks = [c for c in state.chunks.values() if c.track_id == track.id]
+        h = horizon_by_track.get(track.id)
+        out.append(
+            {
+                "id": track.id,
+                "kind": track.kind,
+                "title": track.title,
+                "status": track.status,
+                "priority": track.priority,
+                "completedCount": sum(
+                    1 for c in t_chunks if not c.is_composite and c.status == "completed"
+                ),
+                "totalLeafCount": sum(1 for c in t_chunks if not c.is_composite),
+                "remainingNearCount": h.near_remaining_count if h else 0,
+                "unexpandedMilestoneCount": (
+                    len(h.unexpanded_milestone_ids) if h else 0
+                ),
+                "needsExpansion": h.needs_expansion if h else False,
+            }
+        )
+    return out
 
 
 def project_for_view(
@@ -268,6 +307,9 @@ def project_for_view(
     ordered_chunks = sorted(
         state.chunks.values(), key=lambda c: (c.order_key, c.id)
     )
+    track_kind_map = {t.id: t.kind for t in state.tracks.values()}
+    track_summaries = _track_summaries(state)
+    horizon_list = [s.model_dump() for s in rolling_horizon_status(state)]
     frontier = [item.model_dump(by_alias=False) for item in compute_ready_frontier(state)]
 
     if mode == "grid":
@@ -282,15 +324,19 @@ def project_for_view(
         }
 
         goal_chunks = [c for c in ordered_chunks if c.track_id in primary_track_ids]
-        goal_milestones = [_chunk_brief(c) for c in goal_chunks if c.is_composite]
+        goal_milestones = [
+            _chunk_brief(c, track_kind=track_kind_map.get(c.track_id))
+            for c in goal_chunks
+            if c.is_composite
+        ]
         goal_active = [
-            _chunk_brief(c)
+            _chunk_brief(c, track_kind=track_kind_map.get(c.track_id))
             for c in goal_chunks
             if not c.is_composite and c.status in ("active", "paused", "detoured", "ready")
         ]
 
         exploration_items = [
-            _chunk_brief(c)
+            _chunk_brief(c, track_kind=track_kind_map.get(c.track_id))
             for c in ordered_chunks
             if c.track_id in exploration_track_ids
             or c.origin == "user_branch"
@@ -298,14 +344,14 @@ def project_for_view(
         ]
 
         reflection_items = [
-            _chunk_brief(c)
+            _chunk_brief(c, track_kind=track_kind_map.get(c.track_id))
             for c in ordered_chunks
             if c.chunk_kind == "synthesis_reflection"
             or c.track_id in review_track_ids
             or c.status == "completed"
         ]
         resolved_detours = [
-            _chunk_brief(c)
+            _chunk_brief(c, track_kind=track_kind_map.get(c.track_id))
             for c in ordered_chunks
             if c.detour_of is not None and c.status == "completed"
         ]
@@ -314,8 +360,11 @@ def project_for_view(
             "mode": "grid",
             "revision": state.revision,
             "pendingProposalsCount": pending_proposals_count,
+            "tracks": track_summaries,
+            "horizonStatus": horizon_list,
             "orientations": {
                 "goal": {
+                    "trackIds": sorted(primary_track_ids),
                     "milestones": goal_milestones,
                     "activeProgress": goal_active,
                     "recommendedNext": [
@@ -323,16 +372,21 @@ def project_for_view(
                     ],
                 },
                 "exploration": {
+                    "trackIds": sorted(exploration_track_ids),
                     "items": exploration_items,
                     "recommendedNext": [
                         f for f in frontier if f["track_kind"] == "exploration"
                     ],
                 },
                 "reflection": {
+                    "trackIds": sorted(review_track_ids),
                     "completedCount": sum(
                         1 for c in ordered_chunks if c.status == "completed"
                     ),
                     "items": reflection_items,
+                    "recommendedNext": [
+                        f for f in frontier if f["track_kind"] == "review"
+                    ],
                     "resolvedDetours": resolved_detours,
                 },
             },
@@ -341,7 +395,7 @@ def project_for_view(
     if mode == "canvas":
         # Immutable trajectory nodes + active frontier tip so Canvas shows real evolution.
         trajectory_nodes = [
-            _chunk_brief(c)
+            _chunk_brief(c, track_kind=track_kind_map.get(c.track_id))
             for c in sorted(
                 state.chunks.values(),
                 key=lambda c: (c.updated_revision, c.order_key, c.id),
@@ -366,6 +420,7 @@ def project_for_view(
         return {
             "mode": "canvas",
             "revision": state.revision,
+            "tracks": track_summaries,
             "nodes": trajectory_nodes,
             "edges": trajectory_edges,
             "detourLinks": detour_links,
@@ -373,16 +428,17 @@ def project_for_view(
 
     # mode == "wandering"
     active_chunks = [
-        _chunk_brief(c) for c in ordered_chunks if c.status == "active"
+        _chunk_brief(c, track_kind=track_kind_map.get(c.track_id))
+        for c in ordered_chunks
+        if c.status == "active"
     ]
     return {
         "mode": "wandering",
         "revision": state.revision,
         "activeThreadId": state.active_thread_id,
+        "tracks": track_summaries,
         "activeChunks": active_chunks,
         "detourStack": detour_stack(state),
         "readyFrontier": frontier,
-        "horizonStatus": [
-            s.model_dump() for s in rolling_horizon_status(state)
-        ],
+        "horizonStatus": horizon_list,
     }

@@ -733,6 +733,18 @@ def build_global_tools(
                     evidence_refs=[f"knowledge_evidence:{evidence.id}"],
                     conversation_id=conversation_id,
                 )
+                # Mark Space dirty for offline replan sweep (only if Seria exists
+                # on this Space; zero-LLM, does not bump revision).
+                from seria import mark_space_dirty
+
+                dirty_flag = "state_decayed" if finding_raw == "LAPSE" else "state_changed"
+                await mark_space_dirty(
+                    db,
+                    space_id=project_id,
+                    user_id=user_id,
+                    flags=[dirty_flag],
+                    create_if_missing=False,
+                )
             except Exception:  # noqa: BLE001 — side-channel reaction must not fail evidence
                 logger.warning(
                     "seria reaction failed after record_evidence (project=%s)",
@@ -1007,11 +1019,33 @@ def build_global_tools(
                     patch_fields=ChunkMetaUpdate(objective=new_obj),
                 )
             )
+        elif action == "create_track":
+            track_kind = str(call.args.get("trackKind", "")).strip()
+            track_title = str(call.args.get("trackTitle", "")).strip()
+            if track_kind not in ("exploration", "review") or not track_title:
+                yield ToolResult(
+                    response={
+                        "status": "invalid",
+                        "note": "create_track 需要 trackKind (exploration/review) 与 trackTitle。",
+                    }
+                )
+                return
+            from seria import CreateTrackPatch
+            from seria.types import new_track_id
+
+            patches.append(
+                CreateTrackPatch(
+                    track_id=new_track_id(),
+                    kind=track_kind,  # type: ignore[arg-type]
+                    title=track_title,
+                    priority="normal",
+                )
+            )
         else:
             yield ToolResult(
                 response={
                     "status": "invalid",
-                    "note": "action 只能是 skip_chunk / reorder_chunks / update_objective。",
+                    "note": "action 只能是 skip_chunk / reorder_chunks / update_objective / create_track。",
                 }
             )
             return

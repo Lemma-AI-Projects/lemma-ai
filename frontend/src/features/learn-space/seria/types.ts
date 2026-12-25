@@ -172,3 +172,113 @@ export interface SeriaInitInput {
   startingPoint?: string | null
   planNotes?: string | null
 }
+
+// ---------- P3: Multi-track, Projections (Grid/Canvas) & Offline Replan ------
+
+export interface SeriaTrackSummary {
+  id: string
+  kind: SeriaTrackKind
+  title: string
+  status: SeriaTrackStatus
+  priority: SeriaPriority
+  completedCount: number
+  totalLeafCount: number
+  remainingNearCount: number
+  unexpandedMilestoneCount: number
+  needsExpansion: boolean
+}
+
+export interface SeriaProjectedChunk {
+  id: string
+  trackId: string
+  trackKind?: SeriaTrackKind
+  parentId: string | null
+  detourOf: string | null
+  orderKey: number
+  chunkKind: SeriaChunkKind
+  isComposite: boolean
+  title: string
+  objective: string
+  status: SeriaChunkStatus
+  origin: string
+  priority: SeriaPriority
+  pinnedByUser: boolean
+  methodHint: string | null
+  presentationKind: SeriaPresentationKind
+  horizonTier: 'near' | 'far'
+  kpRefs: string[]
+  createdRevision: number
+  updatedRevision: number
+  hasCheckpoint: boolean
+  isDetour: boolean
+}
+
+export type SeriaGridOrientation = 'goal' | 'exploration' | 'reflection'
+
+export interface SeriaGridProjection {
+  mode: 'grid'
+  revision: number
+  pendingProposalsCount: number
+  tracks: SeriaTrackSummary[]
+  horizonStatus: TrackHorizonStatus[]
+  orientations: {
+    goal: {
+      trackIds: string[]
+      milestones: SeriaProjectedChunk[]
+      activeProgress: SeriaProjectedChunk[]
+      recommendedNext: ReadyFrontierItem[]
+    }
+    exploration: {
+      trackIds: string[]
+      items: SeriaProjectedChunk[]
+      recommendedNext: ReadyFrontierItem[]
+    }
+    reflection: {
+      trackIds: string[]
+      completedCount: number
+      items: SeriaProjectedChunk[]
+      recommendedNext: ReadyFrontierItem[]
+      resolvedDetours: SeriaProjectedChunk[]
+    }
+  }
+}
+
+export interface SeriaCanvasEdge {
+  beforeId: string
+  afterId: string
+  edgeKind: 'prerequisite' | 'recommended'
+}
+
+export interface SeriaCanvasDetourLink {
+  fromChunkId: string
+  detourChunkId: string
+  status: SeriaChunkStatus
+}
+
+export interface SeriaCanvasProjection {
+  mode: 'canvas'
+  revision: number
+  tracks: SeriaTrackSummary[]
+  nodes: SeriaProjectedChunk[]
+  edges: SeriaCanvasEdge[]
+  detourLinks: SeriaCanvasDetourLink[]
+}
+
+export interface SeriaCreateTrackInput {
+  kind: 'exploration' | 'review'
+  title: string
+  priority?: SeriaPriority
+}
+
+export interface SeriaReplanCheckResult {
+  decision: 'NO_OP' | 'EXPAND' | 'REPLAN'
+  reason: string
+  llmCalled: boolean
+  applied: boolean
+  escalatedToProposal: boolean
+  dirtyFlagsCleared: boolean
+  revision: number
+  proposal: SeriaProposal | null
+  targetTrackIds: string[]
+  snapshot: SeriaSnapshot
+}

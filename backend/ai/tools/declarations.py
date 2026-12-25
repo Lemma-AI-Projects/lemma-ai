@@ -317,7 +317,7 @@ _REGISTRY: dict[str, ToolSpec] = {
         description=(
             "向学习者提交一条 Seria 序列调整**提案（L2 待确认）**，绝不直接改写序列或动用户已固定的单元。\n"
             "适用场景：建议跳过已掌握单元（skip_chunk）、建议调整未开始队列顺序（reorder_chunks）、"
-            "或建议微调某单元学习目标（update_objective）。\n"
+            "建议微调某单元学习目标（update_objective）、或建议另开一条探索/复习轨道（create_track）。\n"
             "调用成功后必须告诉用户：这只是放进提案收件箱的建议，需要他确认才会生效。"
         ),
         parameters={
@@ -325,7 +325,7 @@ _REGISTRY: dict[str, ToolSpec] = {
             "properties": {
                 "action": {
                     "type": "string",
-                    "enum": ["skip_chunk", "reorder_chunks", "update_objective"],
+                    "enum": ["skip_chunk", "reorder_chunks", "update_objective", "create_track"],
                     "description": "调整类型",
                 },
                 "summary": {
@@ -352,6 +352,15 @@ _REGISTRY: dict[str, ToolSpec] = {
                 "newObjective": {
                     "type": "string",
                     "description": "update_objective 时必填的新目标描述",
+                },
+                "trackKind": {
+                    "type": "string",
+                    "enum": ["exploration", "review"],
+                    "description": "create_track 时必填：exploration（探索轨）或 review（复习轨）",
+                },
+                "trackTitle": {
+                    "type": "string",
+                    "description": "create_track 时必填的新轨道标题",
                 },
             },
             "required": ["action", "summary", "reason"],

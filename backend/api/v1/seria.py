@@ -24,12 +24,15 @@ from core.security import CurrentUser, get_current_user
 from schemas.seria import (
     SeriaActivateChunkIn,
     SeriaCheckpointChunkIn,
+    SeriaCreateTrackIn,
     SeriaDetourIn,
     SeriaExpandIn,
     SeriaInitIn,
     SeriaManualPatchIn,
     SeriaPatchResultOut,
     SeriaProposalsOut,
+    SeriaReplanCheckIn,
+    SeriaReplanCheckOut,
     SeriaResolveProposalIn,
     SeriaResolveProposalOut,
     SeriaRevisionsOut,
@@ -476,5 +479,82 @@ async def push_seria_detour(
         proposal=prop,
         auto_returned_chunk_id=result.auto_returned_chunk_id,
         newly_ready_chunk_ids=result.newly_ready_chunk_ids,
+        snapshot=snap,
+    )
+
+
+@router.post(
+    "/{project_id}/seria/tracks",
+    response_model=SeriaPatchResultOut,
+)
+async def create_seria_track(
+    project_id: uuid.UUID,
+    body: SeriaCreateTrackIn,
+    current_user: CurrentUser = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> SeriaPatchResultOut:
+    """Create a secondary `exploration` or `review` track (bounded by V11 <= 3)."""
+    await _owned_or_404(db, current_user, project_id)
+    try:
+        result, prop = await seria_service.create_space_track(
+            db,
+            space_id=project_id,
+            user_id=current_user.id,
+            kind=body.kind,
+            title=body.title,
+            priority=body.priority,
+            initial_chunks=body.initial_chunks or None,
+            actor="user",
+        )
+    except SeriaError as exc:
+        raise _to_http(exc) from exc
+    snap = await _build_snapshot(db, result.new_state)
+    return SeriaPatchResultOut(
+        applied=result.applied,
+        revision=result.new_state.revision,
+        escalated_to_proposal=result.escalated_to_proposal,
+        proposal=prop,
+        auto_returned_chunk_id=result.auto_returned_chunk_id,
+        newly_ready_chunk_ids=result.newly_ready_chunk_ids,
+        snapshot=snap,
+    )
+
+
+@router.post(
+    "/{project_id}/seria/replan/check",
+    response_model=SeriaReplanCheckOut,
+)
+async def check_seria_replan(
+    project_id: uuid.UUID,
+    body: SeriaReplanCheckIn | None = None,
+    current_user: CurrentUser = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> SeriaReplanCheckOut:
+    """Run the Zero-LLM offline precheck gate (and optionally execute EXPAND / REPLAN)."""
+    await _owned_or_404(db, current_user, project_id)
+    dry_run = body.dry_run if body is not None else False
+    ignore_grace = body.ignore_grace if body is not None else False
+    try:
+        outcome = await seria_service.run_offline_replan_for_space(
+            db,
+            space_id=project_id,
+            user_id=current_user.id,
+            force_ignore_grace=ignore_grace,
+            dry_run=dry_run,
+        )
+    except SeriaError as exc:
+        raise _to_http(exc) from exc
+    state = await load_state(db, space_id=project_id, user_id=current_user.id)
+    snap = await _build_snapshot(db, state)
+    return SeriaReplanCheckOut(
+        decision=outcome.decision,
+        reason=outcome.reason,
+        llm_called=outcome.llm_called,
+        applied=outcome.applied,
+        escalated_to_proposal=outcome.escalated_to_proposal,
+        dirty_flags_cleared=outcome.dirty_flags_cleared,
+        revision=state.revision,
+        proposal=outcome.proposal,
+        target_track_ids=outcome.target_track_ids,
         snapshot=snap,
     )

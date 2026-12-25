@@ -107,6 +107,11 @@ _DEFAULT_AI_ROUTES_JSON = (
     ' "model": "gemini-2.5-flash", "priority": 0, "timeout_s": 30},'
     ' {"platform": "openrouter", "adapter": "openrouter",'
     ' "model": "google/gemini-2.5-flash", "priority": 1, "timeout_s": 30}'
+'], "seria_replan": ['
+    '{"platform": "aihubmix", "adapter": "openai_compatible",'
+    ' "model": "gemini-2.5-flash", "priority": 0, "timeout_s": 60},'
+    ' {"platform": "openrouter", "adapter": "openrouter",'
+    ' "model": "google/gemini-2.5-flash", "priority": 1, "timeout_s": 60}'
     "]}"
 )
 
@@ -236,6 +241,13 @@ class Settings(BaseSettings):
     # that a "30 seconds from now" demo fires while the learner is still looking
     # at the page, long enough to be one indexed SELECT every five seconds.
     scheduler_poll_seconds: float = 5.0
+
+    # --- Seria P3 offline replan sweep ---
+    # Runs as an independent async poll loop in main.py lifespan (sibling to
+    # scheduler-clock, never coupling into scheduler_service.py).
+    seria_offline_replan_enabled: bool = True
+    seria_offline_replan_poll_seconds: float = 900.0
+    seria_offline_replan_batch_size: int = 20
 
     # --- PayPal payments (credits, one-time purchase) ---
     # Mode: "sandbox" (dev, no real money) | "live" (prod). Stays "sandbox"

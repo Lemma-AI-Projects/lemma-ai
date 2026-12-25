@@ -34,6 +34,7 @@ from models.project import Project
 from models.space_goal import SpaceGoal
 from schemas.space_goal import SpaceGoalCreateIn, SpaceGoalOut, SpaceGoalUpdateIn
 from ai.coordinator.types import GoalFact
+from seria import mark_space_dirty
 from services import space_memory_service
 
 #: Reasons whose prefix is a person, not the system.
@@ -250,6 +251,16 @@ async def confirm(
     goal.confirmed_at = datetime.now(UTC)
     await db.commit()
     await db.refresh(goal)
+    try:
+        await mark_space_dirty(
+            db,
+            space_id=project_id,
+            user_id=user_id,
+            flags=["deadline_shifted"],
+            create_if_missing=False,
+        )
+    except Exception:
+        pass
     return goal
 
 
@@ -293,6 +304,17 @@ async def update(
             project_id=project_id,
             text=f"这个空间的目标改了：从「{before}」改为「{goal.target_text}」。",
         )
+    if goal.status == "active" and ("deadline_at" in sent or goal.target_text != before):
+        try:
+            await mark_space_dirty(
+                db,
+                space_id=project_id,
+                user_id=user_id,
+                flags=["deadline_shifted"],
+                create_if_missing=False,
+            )
+        except Exception:
+            pass
     return goal
 
 

@@ -11,14 +11,22 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { apiClient } from '@/lib/apiClient'
 import { retryUnlessClientError, signOutOn401 } from '@/lib/apiUtils'
 import type {
+  SeriaCanvasProjection,
   SeriaCheckpoint,
+  SeriaCreateTrackInput,
+  SeriaGridProjection,
   SeriaInitInput,
   SeriaPatchResult,
   SeriaProposal,
+  SeriaReplanCheckResult,
   SeriaSnapshot,
 } from './types'
 
 export const seriaQueryKey = (projectId: string) => ['seria', projectId] as const
+export const seriaProjectionQueryKey = (
+  projectId: string,
+  mode: 'grid' | 'canvas' | 'wandering'
+) => ['seria', projectId, 'projection', mode] as const
 
 async function fetchSeria(projectId: string): Promise<SeriaSnapshot> {
   const { data } = await signOutOn401(
@@ -42,6 +50,9 @@ function useApplySnapshotCache(projectId: string) {
   const queryClient = useQueryClient()
   return (result: SeriaPatchResult) => {
     queryClient.setQueryData(seriaQueryKey(projectId), result.snapshot)
+    void queryClient.invalidateQueries({
+      queryKey: ['seria', projectId, 'projection'],
+    })
   }
 }
 
@@ -181,6 +192,9 @@ export function useResolveProposalMutation(projectId: string) {
     },
     onSuccess: (result) => {
       queryClient.setQueryData(seriaQueryKey(projectId), result.snapshot)
+      void queryClient.invalidateQueries({
+        queryKey: ['seria', projectId, 'projection'],
+      })
     },
   })
 }
@@ -198,5 +212,87 @@ export function useUndoRevisionMutation(projectId: string) {
       return data
     },
     onSuccess: sync,
+  })
+}
+
+export function useSeriaGridProjectionQuery(projectId: string | undefined) {
+  return useQuery({
+    queryKey: seriaProjectionQueryKey(projectId ?? 'none', 'grid'),
+    queryFn: async () => {
+      const { data } = await signOutOn401(
+        apiClient.get<SeriaGridProjection>(
+          `/api/v1/projects/${projectId}/seria/projections`,
+          { params: { mode: 'grid' } }
+        )
+      )
+      return data
+    },
+    enabled: Boolean(projectId),
+    retry: retryUnlessClientError,
+    staleTime: 15_000,
+    throwOnError: false,
+  })
+}
+
+export function useSeriaCanvasProjectionQuery(projectId: string | undefined) {
+  return useQuery({
+    queryKey: seriaProjectionQueryKey(projectId ?? 'none', 'canvas'),
+    queryFn: async () => {
+      const { data } = await signOutOn401(
+        apiClient.get<SeriaCanvasProjection>(
+          `/api/v1/projects/${projectId}/seria/projections`,
+          { params: { mode: 'canvas' } }
+        )
+      )
+      return data
+    },
+    enabled: Boolean(projectId),
+    retry: retryUnlessClientError,
+    staleTime: 15_000,
+    throwOnError: false,
+  })
+}
+
+export function useCreateTrackMutation(projectId: string) {
+  const sync = useApplySnapshotCache(projectId)
+  return useMutation({
+    mutationFn: async (input: SeriaCreateTrackInput) => {
+      const { data } = await signOutOn401(
+        apiClient.post<SeriaPatchResult>(
+          `/api/v1/projects/${projectId}/seria/tracks`,
+          {
+            kind: input.kind,
+            title: input.title,
+            priority: input.priority ?? 'normal',
+          }
+        )
+      )
+      return data
+    },
+    onSuccess: sync,
+  })
+}
+
+export function useReplanCheckMutation(projectId: string) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: async (params?: { dryRun?: boolean; ignoreGrace?: boolean }) => {
+      const { data } = await signOutOn401(
+        apiClient.post<SeriaReplanCheckResult>(
+          `/api/v1/projects/${projectId}/seria/replan/check`,
+          {
+            dryRun: params?.dryRun ?? false,
+            ignoreGrace: params?.ignoreGrace ?? false,
+          }
+        )
+      )
+      return data
+    },
+    onSuccess: (result) => {
+      queryClient.setQueryData(seriaQueryKey(projectId), result.snapshot)
+      void queryClient.invalidateQueries({
+        queryKey: ['seria', projectId, 'projection'],
+      })
+    },
   })
 }

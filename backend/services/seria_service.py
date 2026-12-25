@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import Any, Literal
 
 from sqlalchemy import select
@@ -31,7 +32,9 @@ from ai.seria.planner import (
     plan_detour_patches,
     plan_expand_patches,
     plan_initial_patches,
+    plan_replan_patches,
 )
+from models import KnowledgeEvidence
 from models.doc import Page
 from models.project import Project
 from seria import (
@@ -42,7 +45,9 @@ from seria import (
     CoordinatorFindingKind,
     CreateTrackPatch,
     EvidenceReactionSignal,
+    LearnerStateSignal,
     PatchBatchRequest,
+    PrecheckDecisionKind,
     ProposalDraft,
     ProposalRecord,
     SeriaPatch,
@@ -51,13 +56,24 @@ from seria import (
     TransitionStatusPatch,
     ValidationViolation,
     apply_patches,
+    clear_space_dirty_flags,
     commit_patches,
+    count_offline_replans_today,
     create_proposal,
     evaluate_evidence_reaction,
+    evaluate_offline_replan,
     list_revisions,
     load_state,
+    rolling_horizon_status,
 )
 from seria.engine import _dump_patch
+from seria.types import (
+    DEFAULT_ACTIVE_GRACE_MINUTES,
+    DEFAULT_OFFLINE_DAILY_CAP,
+    ActorKind,
+    Priority,
+    new_track_id,
+)
 from services import knowledge_service, space_goal_service, user_home_service
 
 InitMode = Literal["blank", "conversation", "onboarding"]
@@ -254,6 +270,7 @@ async def expand_space_seria(
     space_id: uuid.UUID,
     user_id: uuid.UUID,
     milestone_id: str | None = None,
+    actor: ActorKind = "global_agent",
     trigger_kind: Literal["manual", "offline_replan"] = "manual",
 ) -> ApplyResult:
     """Expand the next (or specified) unexpanded milestone via `seria_expand`."""
@@ -264,18 +281,17 @@ async def expand_space_seria(
 
     learner_summary: str | None = None
     try:
-        ks = await knowledge_service.derive_space_state(
-            db, user_id=user_id, project_id=space_id
+        derived, _, items, _ = await knowledge_service.compute_state(
+            db, project_id=space_id, user_id=user_id
         )
-        if ks is not None and ks.items:
-            held = [it.title for it in ks.items if it.value == "held"]
-            ready = [it.title for it in ks.items if it.ready]
-            parts = []
+        if items:
+            held = [
+                i.label
+                for i in items
+                if derived.value(str(i.id)).value == "mastered"
+            ]
             if held:
-                parts.append(f"已具备：{', '.join(held[:8])}")
-            if ready:
-                parts.append(f"当前可学前沿：{', '.join(ready[:6])}")
-            learner_summary = "；".join(parts) or None
+                learner_summary = f"已掌握：{', '.join(held[:8])}"
     except Exception:
         learner_summary = None
 
@@ -286,6 +302,7 @@ async def expand_space_seria(
         learner_state_summary=learner_summary,
         user_profile_summary=profile_summary or None,
         source_titles=source_titles,
+        actor=actor,
         trigger_kind=trigger_kind,
         user_id=str(user_id),
         known_methods=method_names(),
@@ -596,4 +613,342 @@ async def react_to_learner_evidence(
         reason="unhandled_directive",
         evidence_refs=directive.evidence_refs,
         created=False,
+    )
+
+
+# ---------- P3: Multi-track creation & Offline Replan orchestration ----------
+
+
+@dataclass(frozen=True)
+class OfflineReplanOutcome:
+    """Structured result of evaluating / running offline replan for one Space."""
+
+    space_id: uuid.UUID
+    decision: PrecheckDecisionKind
+    reason: str
+    llm_called: bool = False
+    applied: bool = False
+    escalated_to_proposal: bool = False
+    dirty_flags_cleared: bool = False
+    revision: int = 0
+    proposal: ProposalRecord | None = None
+    target_track_ids: list[str] = field(default_factory=list)
+
+
+async def create_space_track(
+    db: AsyncSession,
+    *,
+    space_id: uuid.UUID,
+    user_id: uuid.UUID,
+    kind: Literal["exploration", "review"],
+    title: str,
+    priority: Priority = "normal",
+    initial_chunks: list[ChunkDraft] | None = None,
+    actor: ActorKind = "user",
+    reason: str | None = None,
+    evidence_refs: list[str] | None = None,
+) -> tuple[ApplyResult, ProposalRecord | None]:
+    """Create a secondary `exploration` or `review` track (bounded by V11 <= 3)."""
+    state = await load_state(db, space_id=space_id, user_id=user_id)
+    track_id = new_track_id()
+    patches: list[SeriaPatch] = [
+        CreateTrackPatch(
+            track_id=track_id,
+            kind=kind,
+            title=title.strip(),
+            priority=priority,
+        )
+    ]
+    if initial_chunks:
+        patches.append(
+            AppendChunksPatch(
+                track_id=track_id,
+                chunks=list(initial_chunks),
+            )
+        )
+    is_user = actor == "user"
+    req = PatchBatchRequest(
+        expected_revision=state.revision,
+        actor=actor,
+        autonomy_level="user" if is_user else "L2",
+        trigger_kind="manual" if is_user else "offline_replan",
+        reason=(reason or f"新建{('探索' if kind == 'exploration' else '复习')}轨道：{title.strip()}"),
+        evidence_refs=list(evidence_refs or []),
+        patches=patches,
+        allow_l2_escalation=not is_user,
+        proposal_summary=f"建议新建{('探索' if kind == 'exploration' else '复习')}轨道「{title.strip()}」",
+    )
+    return await commit_patches(
+        db,
+        space_id=space_id,
+        user_id=user_id,
+        request=req,
+        known_methods=method_names(),
+    )
+
+
+async def collect_learner_signals_for_space(
+    db: AsyncSession,
+    *,
+    space_id: uuid.UUID,
+    user_id: uuid.UUID,
+    last_planned_at: datetime | None = None,
+) -> tuple[LearnerStateSignal, list[str], list[str]]:
+    """Read-only projection from Learner State + Space Goal into `LearnerStateSignal`."""
+    derived, _, items, _ = await knowledge_service.compute_state(
+        db, project_id=space_id, user_id=user_id
+    )
+    evidences = await knowledge_service.list_evidence(
+        db, project_id=space_id, user_id=user_id
+    )
+
+    lapsed_refs: list[str] = []
+    weak_refs: list[str] = []
+    mastered_refs: list[str] = []
+    evidence_refs: list[str] = []
+    recent_lines: list[str] = []
+
+    if items:
+        ev_by_item: dict[uuid.UUID, list[KnowledgeEvidence]] = {}
+        for ev in evidences:
+            ev_by_item.setdefault(ev.item_id, []).append(ev)
+
+        label_by_id = {i.id: i.label for i in items}
+        for ev in evidences[-5:]:
+            lbl = label_by_id.get(ev.item_id, str(ev.item_id))
+            recent_lines.append(
+                f"- [{ev.verdict}/{ev.tier}] {lbl} ({ev.created_at.strftime('%Y-%m-%d %H:%M')})"
+            )
+            evidence_refs.append(f"knowledge_evidence:{ev.id}")
+
+        for item in items:
+            iid_str = str(item.id)
+            item_evs = ev_by_item.get(item.id, [])
+            if not item_evs:
+                continue
+            val = derived.value(iid_str).value
+            had_correct = any(e.verdict == "correct" for e in item_evs[:-1])
+            latest = item_evs[-1]
+            # Count trailing incorrect streak
+            streak = 0
+            for e in reversed(item_evs):
+                if e.verdict == "incorrect":
+                    streak += 1
+                else:
+                    break
+
+            if had_correct and latest.verdict == "incorrect":
+                if iid_str not in lapsed_refs:
+                    lapsed_refs.append(iid_str)
+                if item.label and item.label not in lapsed_refs:
+                    lapsed_refs.append(item.label)
+            elif val == "not_mastered" and streak >= 2:
+                if iid_str not in weak_refs:
+                    weak_refs.append(iid_str)
+                if item.label and item.label not in weak_refs:
+                    weak_refs.append(item.label)
+            elif val == "mastered":
+                is_new = last_planned_at is None or latest.created_at > last_planned_at
+                if is_new:
+                    if iid_str not in mastered_refs:
+                        mastered_refs.append(iid_str)
+                    if item.label and item.label not in mastered_refs:
+                        mastered_refs.append(item.label)
+
+    deadline_shifted = False
+    active_goal = await space_goal_service.get_active(db, project_id=space_id)
+    if (
+        active_goal is not None
+        and last_planned_at is not None
+        and active_goal.updated_at > last_planned_at
+    ):
+        deadline_shifted = True
+
+    return (
+        LearnerStateSignal(
+            lapsed_kp_refs=lapsed_refs,
+            weak_blocker_kp_refs=weak_refs,
+            newly_mastered_kp_refs=mastered_refs,
+            deadline_shifted=deadline_shifted,
+        ),
+        recent_lines,
+        evidence_refs,
+    )
+
+
+async def run_offline_replan_for_space(
+    db: AsyncSession,
+    *,
+    space_id: uuid.UUID,
+    user_id: uuid.UUID,
+    now: datetime | None = None,
+    force_ignore_grace: bool = False,
+    dry_run: bool = False,
+    active_grace_minutes: int = DEFAULT_ACTIVE_GRACE_MINUTES,
+    daily_cap: int = DEFAULT_OFFLINE_DAILY_CAP,
+) -> OfflineReplanOutcome:
+    """Run the zero-LLM precheck gate and (only if needed) EXPAND or REPLAN."""
+    ts = now or datetime.now(UTC)
+    state = await load_state(db, space_id=space_id, user_id=user_id)
+    signals, recent_lines, evidence_refs = await collect_learner_signals_for_space(
+        db, space_id=space_id, user_id=user_id, last_planned_at=state.last_planned_at
+    )
+    replan_count_today = await count_offline_replans_today(
+        db, space_id=space_id, now=ts
+    )
+
+    precheck = evaluate_offline_replan(
+        state,
+        signals=signals,
+        replan_count_today=replan_count_today,
+        now=ts,
+        active_grace_minutes=0 if force_ignore_grace else active_grace_minutes,
+        daily_cap=daily_cap,
+    )
+
+    if dry_run:
+        return OfflineReplanOutcome(
+            space_id=space_id,
+            decision=precheck.decision,
+            reason=precheck.reason,
+            llm_called=False,
+            applied=False,
+            revision=state.revision,
+            target_track_ids=list(precheck.target_track_ids),
+        )
+
+    if precheck.decision == "NO_OP":
+        cleared = False
+        if precheck.clear_dirty_flags and state.dirty_flags:
+            cleared = await clear_space_dirty_flags(
+                db,
+                space_id=space_id,
+                user_id=user_id,
+                expected_revision=state.revision,
+                planned_at=ts,
+            )
+        return OfflineReplanOutcome(
+            space_id=space_id,
+            decision="NO_OP",
+            reason=precheck.reason,
+            llm_called=False,
+            applied=False,
+            dirty_flags_cleared=cleared,
+            revision=state.revision,
+            target_track_ids=[],
+        )
+
+    if precheck.decision == "EXPAND":
+        target_mid: str | None = None
+        for hs in rolling_horizon_status(state):
+            if hs.track_id in precheck.target_track_ids and hs.unexpanded_milestone_ids:
+                target_mid = hs.unexpanded_milestone_ids[0]
+                break
+        result = await expand_space_seria(
+            db,
+            space_id=space_id,
+            user_id=user_id,
+            milestone_id=target_mid,
+            actor="offline_replan",
+            trigger_kind="offline_replan",
+        )
+        return OfflineReplanOutcome(
+            space_id=space_id,
+            decision="EXPAND",
+            reason=precheck.reason,
+            llm_called=True,
+            applied=result.applied,
+            revision=result.new_state.revision,
+            target_track_ids=list(precheck.target_track_ids),
+        )
+
+    # precheck.decision == "REPLAN"
+    space_name, _, _, _ = await _space_context_hints(
+        db, space_id=space_id, user_id=user_id
+    )
+    req, force_l2 = await plan_replan_patches(
+        state,
+        space_name=space_name,
+        signals=signals,
+        recent_evidence_lines=recent_lines,
+        evidence_refs=evidence_refs,
+        user_id=str(user_id),
+        known_methods=method_names(),
+    )
+    if req is None:
+        cleared = await clear_space_dirty_flags(
+            db,
+            space_id=space_id,
+            user_id=user_id,
+            expected_revision=state.revision,
+            planned_at=ts,
+        )
+        return OfflineReplanOutcome(
+            space_id=space_id,
+            decision="REPLAN",
+            reason=f"{precheck.reason}:planner_no_change",
+            llm_called=True,
+            applied=False,
+            dirty_flags_cleared=cleared,
+            revision=state.revision,
+            target_track_ids=list(precheck.target_track_ids),
+        )
+
+    if force_l2:
+        prop, _ = await create_adjustment_proposal(
+            db,
+            space_id=space_id,
+            user_id=user_id,
+            summary=req.proposal_summary or req.reason[:200],
+            reason=req.reason,
+            patches=req.patches,
+            evidence_refs=req.evidence_refs,
+            actor="offline_replan",
+        )
+        await clear_space_dirty_flags(
+            db,
+            space_id=space_id,
+            user_id=user_id,
+            expected_revision=state.revision,
+            planned_at=ts,
+        )
+        return OfflineReplanOutcome(
+            space_id=space_id,
+            decision="REPLAN",
+            reason=precheck.reason,
+            llm_called=True,
+            applied=False,
+            escalated_to_proposal=True,
+            dirty_flags_cleared=True,
+            revision=state.revision,
+            proposal=prop,
+            target_track_ids=list(precheck.target_track_ids),
+        )
+
+    result, prop = await commit_patches(
+        db,
+        space_id=space_id,
+        user_id=user_id,
+        request=req,
+        known_methods=method_names(),
+    )
+    if result.escalated_to_proposal:
+        await clear_space_dirty_flags(
+            db,
+            space_id=space_id,
+            user_id=user_id,
+            expected_revision=state.revision,
+            planned_at=ts,
+        )
+    return OfflineReplanOutcome(
+        space_id=space_id,
+        decision="REPLAN",
+        reason=precheck.reason,
+        llm_called=True,
+        applied=result.applied,
+        escalated_to_proposal=result.escalated_to_proposal,
+        dirty_flags_cleared=True,
+        revision=result.new_state.revision,
+        proposal=prop,
+        target_track_ids=list(precheck.target_track_ids),
     )

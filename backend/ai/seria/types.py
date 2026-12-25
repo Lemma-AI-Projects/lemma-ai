@@ -88,3 +88,33 @@ class SeriaDetourPlan(BaseModel):
         description="Short Chinese summary of where the interrupted main chunk paused",
     )
     reason: str = Field(min_length=1)
+
+
+class PlannedTrackCreate(BaseModel):
+    """Optional request to open a new `review` or `exploration` track."""
+
+    track_id: str = Field(min_length=1, description="Short slug id like trk_review")
+    kind: str = Field(pattern="^(review|exploration)$")
+    title: str = Field(min_length=1)
+    priority: Priority = "normal"
+
+
+class SeriaReplanPlan(BaseModel):
+    """LLM output for `AIUseCase.SERIA_REPLAN` (minimal offline incremental adjustment)."""
+
+    summary: str = Field(min_length=1, description="Short Chinese one-liner for user UI")
+    reason: str = Field(min_length=1, description="Why these changes match learner signals")
+    create_track: PlannedTrackCreate | None = None
+    target_track_id: str | None = Field(
+        default=None,
+        description="Existing (or newly created) track_id where new_chunks should be appended",
+    )
+    new_chunks: list[PlannedNearChunk] = Field(default_factory=list, max_length=3)
+    edges: list[PlannedEdge] = Field(default_factory=list)
+    skip_chunk_ids: list[str] = Field(
+        default_factory=list,
+        max_length=3,
+        description="Unstarted near chunks whose kp_refs are already mastered (routed as L2)",
+    )
+    reorder_track_id: str | None = None
+    reorder_chunk_ids: list[str] = Field(default_factory=list)

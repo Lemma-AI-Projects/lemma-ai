@@ -30,6 +30,7 @@ import { SeriaProposalInbox } from './SeriaProposalInbox'
 import {
   CHUNK_KIND_LABELS,
   CHUNK_STATUS_LABELS,
+  TRACK_KIND_LABELS,
   computeStepReorderIds,
   computeTrackReorderIds,
   findResumableChunk,
@@ -71,6 +72,7 @@ export function SeriaWanderingLauncher({
 }: SeriaWanderingLauncherProps) {
   const [goalInput, setGoalInput] = useState('')
   const [startingPoint, setStartingPoint] = useState('')
+  const [selectedTrackId, setSelectedTrackId] = useState<string>('all')
   const [draggedId, setDraggedId] = useState<string | null>(null)
   const [dragOverId, setDragOverId] = useState<string | null>(null)
 
@@ -100,8 +102,13 @@ export function SeriaWanderingLauncher({
     })
   }
 
+  const activeTracks = (snapshot?.tracks ?? []).filter((t) => t.status === 'active')
+  const trackById = new Map((snapshot?.tracks ?? []).map((t) => [t.id, t]))
+  const showTrackFilter = activeTracks.length >= 2
+
   const leafChunks = (snapshot?.chunks ?? [])
     .filter((c) => !c.is_composite)
+    .filter((c) => selectedTrackId === 'all' || c.track_id === selectedTrackId)
     .sort((a, b) =>
       a.order_key !== b.order_key ? a.order_key - b.order_key : a.id.localeCompare(b.id)
     )
@@ -233,9 +240,16 @@ export function SeriaWanderingLauncher({
                   className="group flex flex-col items-start rounded-xl border border-zinc-200 bg-white p-3 text-left transition-colors hover:border-violet-300 hover:bg-violet-50/30 disabled:opacity-50 dark:border-zinc-800 dark:bg-zinc-950 dark:hover:border-violet-800"
                 >
                   <div className="flex w-full items-center justify-between gap-2">
-                    <span className="rounded bg-zinc-100 px-1.5 py-0.5 text-[10px] text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">
-                      {CHUNK_KIND_LABELS[item.chunk_kind] ?? item.chunk_kind}
-                    </span>
+                    <div className="flex items-center gap-1">
+                      <span className="rounded bg-zinc-100 px-1.5 py-0.5 text-[10px] text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">
+                        {CHUNK_KIND_LABELS[item.chunk_kind] ?? item.chunk_kind}
+                      </span>
+                      {showTrackFilter && (
+                        <span className="rounded bg-violet-50 px-1.5 py-0.5 text-[10px] text-violet-700 dark:bg-violet-950 dark:text-violet-300">
+                          {TRACK_KIND_LABELS[item.track_kind] ?? item.track_kind}
+                        </span>
+                      )}
+                    </div>
                     <span className="inline-flex items-center gap-1 text-[11px] text-violet-600 opacity-80 group-hover:opacity-100">
                       <Play className="size-3" />
                       {item.status === 'paused' ? '续学' : '进入'}
@@ -259,7 +273,7 @@ export function SeriaWanderingLauncher({
       {/* 4. Full sequence queue with drag-and-drop reorder, Pin lock, and Horizon expand */}
       {leafChunks.length > 0 && !isMetaOnly && (
         <section>
-          <div className="mb-2 flex items-center justify-between">
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-[11px] font-medium tracking-wide text-zinc-400">
               学习序列 · 可拖拽调序与固定
             </h3>
@@ -277,6 +291,41 @@ export function SeriaWanderingLauncher({
               </button>
             )}
           </div>
+
+          {showTrackFilter && (
+            <div
+              className="mb-2 flex flex-wrap items-center gap-1.5"
+              data-seria-track-filter
+            >
+              <button
+                type="button"
+                onClick={() => setSelectedTrackId('all')}
+                className={cn(
+                  'rounded-full px-2.5 py-0.5 text-[11px] transition-colors',
+                  selectedTrackId === 'all'
+                    ? 'bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900'
+                    : 'bg-zinc-100 text-zinc-600 hover:bg-zinc-200 dark:bg-zinc-800 dark:text-zinc-300'
+                )}
+              >
+                全部轨道 ({activeTracks.length})
+              </button>
+              {activeTracks.map((track) => (
+                <button
+                  key={track.id}
+                  type="button"
+                  onClick={() => setSelectedTrackId(track.id)}
+                  className={cn(
+                    'rounded-full px-2.5 py-0.5 text-[11px] transition-colors',
+                    selectedTrackId === track.id
+                      ? 'bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900'
+                      : 'bg-zinc-100 text-zinc-600 hover:bg-zinc-200 dark:bg-zinc-800 dark:text-zinc-300'
+                  )}
+                >
+                  {TRACK_KIND_LABELS[track.kind] ?? track.kind} · {track.title}
+                </button>
+              ))}
+            </div>
+          )}
 
           <ul className="space-y-1.5" data-seria-queue>
             {leafChunks.map((chunk) => {
@@ -350,6 +399,12 @@ export function SeriaWanderingLauncher({
                       >
                         {chunk.title}
                       </span>
+                      {showTrackFilter && trackById.get(chunk.track_id) && (
+                        <span className="shrink-0 rounded bg-sky-50 px-1.5 py-0.5 text-[10px] text-sky-700 dark:bg-sky-950 dark:text-sky-300">
+                          {TRACK_KIND_LABELS[trackById.get(chunk.track_id)!.kind] ??
+                            trackById.get(chunk.track_id)!.kind}
+                        </span>
+                      )}
                       <span className="shrink-0 rounded bg-zinc-100 px-1.5 py-0.5 text-[10px] text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400">
                         {CHUNK_STATUS_LABELS[chunk.status]}
                       </span>

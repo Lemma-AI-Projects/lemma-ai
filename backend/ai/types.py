@@ -61,11 +61,12 @@ class AIUseCase(StrEnum):
     # is usually "no goal here" — routing it apart makes "is this model
     # over-eager?" a question somebody can actually answer.
     SPACE_GOAL_EXTRACT = "space_goal_extract"
-    # Seria P1/P2: structured Rolling Horizon & real-time detour planners.
+    # Seria P1/P2/P3: structured Rolling Horizon, real-time detour & offline replan planners.
     # Kept strictly inside ai/ so backend/seria/ remains 100% LLM-free.
     SERIA_INIT = "seria_init"
     SERIA_EXPAND = "seria_expand"
     SERIA_DETOUR = "seria_detour"
+    SERIA_REPLAN = "seria_replan"
 
 
 class VideoInputKind(StrEnum):

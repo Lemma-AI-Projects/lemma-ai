@@ -14,12 +14,12 @@ Concurrency & consistency discipline:
 from __future__ import annotations
 
 import uuid
-from collections.abc import Collection
-from datetime import UTC, datetime
+from collections.abc import Collection, Sequence
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from pydantic import TypeAdapter
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -38,9 +38,11 @@ from seria.errors import (
     RevisionNotFoundError,
 )
 from seria.types import (
+    DEFAULT_ACTIVE_GRACE_MINUTES,
     ApplyResult,
     Checkpoint,
     CompletionSpec,
+    DirtyFlag,
     PatchBatchRequest,
     ProposalDraft,
     ProposalRecord,
@@ -638,3 +640,140 @@ async def undo_revision(
     rev_row.undone_by_revision = result.new_state.revision
     await db.commit()
     return result
+
+
+async def mark_space_dirty(
+    db: AsyncSession,
+    *,
+    space_id: uuid.UUID,
+    user_id: uuid.UUID,
+    flags: Sequence[DirtyFlag],
+    create_if_missing: bool = False,
+) -> list[DirtyFlag]:
+    """Idempotently append dirty flags on `seria_spaces` without bumping revision.
+
+    When `create_if_missing` is False (default for cross-service hooks like
+    Goal updates), untouched Spaces without a `seria_spaces` row are left alone.
+    """
+    if not flags:
+        return []
+    if create_if_missing:
+        space_row = await _ensure_space_row(
+            db, space_id=space_id, user_id=user_id, for_update=True
+        )
+    else:
+        space_row = (
+            await db.execute(
+                select(SeriaSpace)
+                .where(SeriaSpace.space_id == space_id)
+                .with_for_update()
+            )
+        ).scalar_one_or_none()
+        if space_row is None:
+            return []
+
+    current: list[str] = list(space_row.dirty_flags_json or [])
+    changed = False
+    for flag in flags:
+        if flag not in current:
+            current.append(flag)
+            changed = True
+    if changed:
+        space_row.dirty_flags_json = current
+        await db.commit()
+    return list(current)  # type: ignore[return-value]
+
+
+async def clear_space_dirty_flags(
+    db: AsyncSession,
+    *,
+    space_id: uuid.UUID,
+    user_id: uuid.UUID,
+    expected_revision: int,
+    planned_at: datetime | None = None,
+) -> bool:
+    """Clear stale dirty flags on a NO_OP offline precheck without bumping revision.
+
+    Returns False if the Space's revision changed concurrently so the caller
+    never wipes fresh flags produced by an overlapping live session.
+    """
+    space_row = (
+        await db.execute(
+            select(SeriaSpace)
+            .where(
+                SeriaSpace.space_id == space_id,
+                SeriaSpace.user_id == user_id,
+            )
+            .with_for_update()
+        )
+    ).scalar_one_or_none()
+    if space_row is None or space_row.revision != expected_revision:
+        return False
+    space_row.dirty_flags_json = []
+    space_row.last_planned_at = planned_at or datetime.now(UTC)
+    await db.commit()
+    return True
+
+
+async def list_dirty_candidate_spaces(
+    db: AsyncSession,
+    *,
+    now: datetime | None = None,
+    grace_minutes: int = DEFAULT_ACTIVE_GRACE_MINUTES,
+    limit: int = 20,
+) -> list[tuple[uuid.UUID, uuid.UUID]]:
+    """Return `(space_id, user_id)` pairs that have dirty flags and are idle past grace."""
+    ts = now or datetime.now(UTC)
+    cutoff = ts - timedelta(minutes=grace_minutes)
+    rows = (
+        await db.execute(
+            select(SeriaSpace.space_id, SeriaSpace.user_id)
+            .where(
+                func.jsonb_array_length(SeriaSpace.dirty_flags_json) > 0,
+                or_(
+                    SeriaSpace.last_activity_at.is_(None),
+                    SeriaSpace.last_activity_at <= cutoff,
+                ),
+            )
+            .order_by(SeriaSpace.updated_at.asc())
+            .limit(limit)
+        )
+    ).all()
+    return [(row[0], row[1]) for row in rows]
+
+
+async def count_offline_replans_today(
+    db: AsyncSession,
+    *,
+    space_id: uuid.UUID,
+    now: datetime | None = None,
+) -> int:
+    """Count today's (UTC) offline replan revisions + offline proposals for daily cap."""
+    ts = now or datetime.now(UTC)
+    day_start = ts.astimezone(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+
+    rev_count = (
+        await db.execute(
+            select(func.count())
+            .select_from(SeriaRevisionRow)
+            .where(
+                SeriaRevisionRow.space_id == space_id,
+                SeriaRevisionRow.trigger_kind == "offline_replan",
+                SeriaRevisionRow.created_at >= day_start,
+            )
+        )
+    ).scalar_one()
+
+    prop_count = (
+        await db.execute(
+            select(func.count())
+            .select_from(SeriaProposalRow)
+            .where(
+                SeriaProposalRow.space_id == space_id,
+                SeriaProposalRow.actor == "offline_replan",
+                SeriaProposalRow.created_at >= day_start,
+            )
+        )
+    ).scalar_one()
+
+    return int(rev_count or 0) + int(prop_count or 0)

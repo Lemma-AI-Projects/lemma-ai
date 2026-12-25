@@ -10,7 +10,9 @@ from ai.search import aclose_search_clients
 from api.v1.router import api_router
 from core.aio import drain_protected_writes
 from core.config import settings
+from core.database import engine
 from services import scheduler_service
+from tasks import seria_offline_replan
 
 
 @asynccontextmanager
@@ -27,9 +29,21 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             scheduler_service.run_forever(settings.scheduler_poll_seconds),
             name="scheduler-clock",
         )
+    seria_clock: asyncio.Task[None] | None = None
+    if settings.seria_offline_replan_enabled:
+        seria_clock = asyncio.create_task(
+            seria_offline_replan.run_forever(
+                settings.seria_offline_replan_poll_seconds
+            ),
+            name="seria-offline-replan-clock",
+        )
     try:
         yield
     finally:
+        if seria_clock is not None:
+            seria_clock.cancel()
+            with suppress(asyncio.CancelledError):
+                await seria_clock
         if clock is not None:
             clock.cancel()
             with suppress(asyncio.CancelledError):
@@ -41,6 +55,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         # cache); mirrors the worker's per-task aclose in tasks/course_build.py.
         await aclose_search_clients()
         await shutdown_ai_runtime()
+        await engine.dispose()
 
 
 app = FastAPI(title="Lemma AI Backend", lifespan=lifespan)

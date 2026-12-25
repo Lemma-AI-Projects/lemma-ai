@@ -21,7 +21,7 @@ from seria.errors import (
     UndoNotAllowedError,
     ValidationViolation,
 )
-from seria.frontier import reconcile_readiness
+from seria.frontier import reconcile_readiness, rolling_horizon_status
 from seria.fsm import is_terminal
 from seria.types import (
     ApplyResult,
@@ -519,6 +519,12 @@ def apply_patches(
                 _add_dirty_flag(new_state, "thread_exited")
             if patch.to_status == "completed":
                 _add_dirty_flag(new_state, "state_changed")
+            if patch.to_status in ("completed", "skipped"):
+                if any(
+                    h.needs_expansion
+                    for h in rolling_horizon_status(new_state)
+                ):
+                    _add_dirty_flag(new_state, "horizon_low")
             if patch.to_status == "skipped" and chunk.horizon_tier == "near":
                 touched_near.add(chunk.id)
 

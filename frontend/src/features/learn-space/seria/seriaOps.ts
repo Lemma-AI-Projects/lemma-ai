@@ -173,3 +173,11 @@ export const CHUNK_STATUS_LABELS: Record<SeriaChunkStatus, string> = {
   skipped: '已跳过',
   archived: '已归档',
 }
+
+export const MAX_ACTIVE_TRACKS = 3
+
+export const TRACK_KIND_LABELS: Record<string, string> = {
+  primary_goal: '主目标',
+  exploration: '探索',
+  review: '复习',
+}

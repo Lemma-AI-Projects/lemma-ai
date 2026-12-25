@@ -22,6 +22,7 @@ from ai.seria.types import (
     SeriaDetourPlan,
     SeriaExpandPlan,
     SeriaInitPlan,
+    SeriaReplanPlan,
 )
 from ai.types import AIUseCase
 from seria import (
@@ -29,8 +30,10 @@ from seria import (
     Checkpoint,
     ChunkDraft,
     CreateTrackPatch,
+    LearnerStateSignal,
     PatchBatchRequest,
     PushDetourPatch,
+    ReorderChunksPatch,
     SeriaEdge,
     SeriaState,
     SeriaValidationError,
@@ -39,7 +42,7 @@ from seria import (
     rolling_horizon_status,
 )
 from seria.errors import ValidationViolation
-from seria.types import PAYLOAD_SCHEMA_BY_KIND
+from seria.types import PAYLOAD_SCHEMA_BY_KIND, ActorKind
 
 _MAX_PLANNER_ATTEMPTS = 2
 
@@ -196,6 +199,7 @@ def build_expand_patch_request(
     plan: SeriaExpandPlan,
     *,
     milestone_id: str,
+    actor: ActorKind = "global_agent",
     trigger_kind: str = "manual",
     evidence_refs: list[str] | None = None,
 ) -> PatchBatchRequest:
@@ -249,12 +253,13 @@ def build_expand_patch_request(
 
     return PatchBatchRequest(
         expected_revision=state.revision,
-        actor="global_agent",
+        actor=actor,
         autonomy_level="L3",
         trigger_kind=trigger_kind,  # type: ignore[arg-type]
         reason=plan.reason.strip(),
         evidence_refs=list(evidence_refs or []),
         patches=patches,
+        allow_l2_escalation=actor == "offline_replan",
     )
 
 
@@ -328,6 +333,7 @@ async def plan_expand_patches(
     learner_state_summary: str | None = None,
     user_profile_summary: str | None = None,
     source_titles: list[str] | None = None,
+    actor: ActorKind = "global_agent",
     trigger_kind: str = "manual",
     user_id: str | None = None,
     known_methods: Collection[str] | None = None,
@@ -392,6 +398,7 @@ async def plan_expand_patches(
             state,
             plan,
             milestone_id=milestone.id,
+            actor=actor,
             trigger_kind=trigger_kind,
             evidence_refs=[f"expand_milestone:{milestone.id}"],
         )
@@ -547,6 +554,217 @@ async def plan_detour_patches(
             last_exc = exc
             complaint = (
                 "\n\n上一次补救规划未通过确定性校验，请修正以下问题后重新输出：\n"
+                + _format_violations(exc)
+            )
+
+    assert last_exc is not None
+    raise last_exc
+
+
+def build_replan_patch_request(
+    state: SeriaState,
+    plan: SeriaReplanPlan,
+    *,
+    evidence_refs: list[str] | None = None,
+) -> tuple[PatchBatchRequest | None, bool]:
+    """Translate a `SeriaReplanPlan` into an incremental `PatchBatchRequest`.
+
+    Returns `(request_or_none, force_l2)`. `request` is `None` when the planner
+    concluded no changes are needed. `force_l2` is True whenever the batch skips
+    unstarted chunks or creates a new non-user track so the learner stays in
+    control.
+    """
+    patches: list[Any] = []
+    force_l2 = False
+
+    created_track_id: str | None = None
+    if plan.create_track is not None:
+        created_track_id = plan.create_track.track_id.strip()
+        patches.append(
+            CreateTrackPatch(
+                track_id=created_track_id,
+                kind=plan.create_track.kind,  # type: ignore[arg-type]
+                title=plan.create_track.title.strip(),
+                priority=plan.create_track.priority,
+            )
+        )
+        force_l2 = True
+
+    if plan.new_chunks:
+        target_track = (plan.target_track_id or "").strip() or created_track_id
+        if not target_track or (
+            target_track not in state.tracks and target_track != created_track_id
+        ):
+            active_tracks = sorted(
+                (t for t in state.tracks.values() if t.status == "active"),
+                key=lambda t: (
+                    0 if t.kind == "review" else (1 if t.kind == "primary_goal" else 2),
+                    t.id,
+                ),
+            )
+            target_track = active_tracks[0].id if active_tracks else None
+
+        if target_track is not None:
+            drafts: list[ChunkDraft] = []
+            new_ids: set[str] = set()
+            for nc in plan.new_chunks:
+                draft = _to_leaf_draft(nc, origin="offline_replan")
+                drafts.append(draft)
+                if draft.id:
+                    new_ids.add(draft.id)
+            valid_ids = set(state.chunks.keys()) | new_ids
+            edges = [
+                SeriaEdge(
+                    before_id=e.before_id.strip(),
+                    after_id=e.after_id.strip(),
+                    edge_kind=e.edge_kind,
+                )
+                for e in plan.edges
+                if e.before_id.strip() in valid_ids and e.after_id.strip() in valid_ids
+            ]
+            patches.append(
+                AppendChunksPatch(
+                    track_id=target_track,
+                    chunks=drafts,
+                    edges=edges,
+                )
+            )
+
+    for skip_id in plan.skip_chunk_ids:
+        cid = skip_id.strip()
+        if cid in state.chunks:
+            patches.append(
+                TransitionStatusPatch(chunk_id=cid, to_status="skipped")
+            )
+            force_l2 = True
+
+    if plan.reorder_track_id and plan.reorder_chunk_ids:
+        patches.append(
+            ReorderChunksPatch(
+                track_id=plan.reorder_track_id.strip(),
+                ordered_ids=[c.strip() for c in plan.reorder_chunk_ids if c.strip()],
+            )
+        )
+
+    if not patches:
+        return None, False
+
+    req = PatchBatchRequest(
+        expected_revision=state.revision,
+        actor="offline_replan",
+        autonomy_level="L2" if force_l2 else "L3",
+        trigger_kind="offline_replan",
+        reason=plan.reason.strip(),
+        evidence_refs=list(evidence_refs or []),
+        patches=patches,
+        allow_l2_escalation=True,
+        proposal_summary=plan.summary.strip(),
+    )
+    return req, force_l2
+
+
+def _compact_replan_context(
+    state: SeriaState,
+    *,
+    space_name: str,
+    signals: LearnerStateSignal,
+    recent_evidence_lines: list[str] | None,
+    methods: list[str],
+    max_chars: int = 3200,
+) -> str:
+    """Budgeted context slice (<= ~2500 tokens) for offline replanning."""
+    tracks_lines = [
+        f"- {t.id} [{t.kind}/{t.status}/pri={t.priority}] {t.title}"
+        for t in sorted(state.tracks.values(), key=lambda x: x.id)
+    ]
+    near_lines = [
+        f"- {c.id} ({c.track_id}, {c.status}, pinned={c.pinned_by_user}, kp={c.kp_refs}): {c.title}"
+        for c in sorted(state.chunks.values(), key=lambda x: (x.order_key, x.id))
+        if not c.is_composite
+        and c.status in ("queued", "ready", "active", "paused", "detoured")
+    ][:12]
+    far_lines = [
+        f"- {c.id} ({c.track_id}, {c.status}): {c.title}"
+        for c in sorted(state.chunks.values(), key=lambda x: (x.order_key, x.id))
+        if c.is_composite and c.status not in ("completed", "skipped", "archived")
+    ][:6]
+
+    parts = [
+        f"学习空间：{space_name}",
+        f"当前轨道（上限3条）：\n" + ("\n".join(tracks_lines) or "（无）"),
+        f"近端未完成单元：\n" + ("\n".join(near_lines) or "（无）"),
+        f"远期里程碑：\n" + ("\n".join(far_lines) or "（无）"),
+        f"脏标记：{', '.join(state.dirty_flags) or '无'}",
+        (
+            "Learner State 信号："
+            f"lapsed={signals.lapsed_kp_refs}, "
+            f"weak_blockers={signals.weak_blocker_kp_refs}, "
+            f"newly_mastered={signals.newly_mastered_kp_refs}, "
+            f"deadline_shifted={signals.deadline_shifted}"
+        ),
+        f"可用教学方法（method_hint 只能从这里选）：{', '.join(methods)}",
+    ]
+    if recent_evidence_lines:
+        parts.append(
+            "最近关键证据（最多5条）：\n" + "\n".join(recent_evidence_lines[:5])
+        )
+    text = "\n\n".join(parts)
+    if len(text) > max_chars:
+        text = text[: max_chars - 3] + "..."
+    return text
+
+
+async def plan_replan_patches(
+    state: SeriaState,
+    *,
+    space_name: str,
+    signals: LearnerStateSignal,
+    recent_evidence_lines: list[str] | None = None,
+    evidence_refs: list[str] | None = None,
+    user_id: str | None = None,
+    known_methods: Collection[str] | None = None,
+) -> tuple[PatchBatchRequest | None, bool]:
+    """Call `AIUseCase.SERIA_REPLAN` and Zero-Trust dry-run validate (max 1 retry)."""
+    methods = list(known_methods) if known_methods is not None else method_names()
+    base_prompt = _compact_replan_context(
+        state,
+        space_name=space_name,
+        signals=signals,
+        recent_evidence_lines=recent_evidence_lines,
+        methods=methods,
+    )
+    complaint = ""
+    last_exc: SeriaValidationError | None = None
+
+    for _ in range(_MAX_PLANNER_ATTEMPTS):
+        plan = await ai_client.generate(
+            AIUseCase.SERIA_REPLAN,
+            base_prompt + complaint,
+            SeriaReplanPlan,
+            user_id=user_id,
+            prompt_vars={"known_methods": ", ".join(methods)},
+        )
+        req, force_l2 = build_replan_patch_request(
+            state, plan, evidence_refs=evidence_refs
+        )
+        if req is None:
+            return None, False
+        try:
+            # Dry-run with approved_proposal=force_l2 so hard invariants
+            # (cycles, method_hint, payload, terminal immutability, track cap)
+            # are strictly verified even for L2 proposals.
+            dry_req = req.model_copy(
+                update={
+                    "approved_proposal": force_l2,
+                    "allow_l2_escalation": not force_l2,
+                }
+            )
+            apply_patches(state, dry_req, known_methods=methods)
+            return req, force_l2
+        except SeriaValidationError as exc:
+            last_exc = exc
+            complaint = (
+                "\n\n上一次离线重规划未通过确定性校验，请修正以下问题后重新输出：\n"
                 + _format_violations(exc)
             )
 
