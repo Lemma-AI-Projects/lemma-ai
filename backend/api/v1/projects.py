@@ -17,6 +17,7 @@ from services import (
     agent_context_service,
     conversation_service,
     project_service,
+    seria_service,
     space_preference_service,
 )
 
@@ -44,9 +45,15 @@ async def create_project(
     current_user: CurrentUser = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> Project:
-    return await project_service.create_project(
+    project = await project_service.create_project(
         db, user_id=current_user.id, name=payload.name
     )
+    # Path 1 (01-seria-design.md §6.1): every newly created blank Learn Space
+    # starts with a zero-LLM Meta Chunk enriched from User Home.
+    await seria_service.initialize_space_seria(
+        db, space_id=project.id, user_id=current_user.id, mode="blank"
+    )
+    return project
 
 
 @router.get("", response_model=list[ProjectOut])

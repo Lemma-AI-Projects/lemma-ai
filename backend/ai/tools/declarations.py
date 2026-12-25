@@ -38,6 +38,11 @@ RECORD_EVIDENCE = "record_evidence"
 # user's own act on their Home page; no tool exists that confirms, and no tool
 # writes a confirmed line. One-off requests are not proposals.
 PROPOSE_HOME_PREFERENCE = "propose_home_preference"
+# Seria P2: controlled real-time sequence intervention tools.
+# - `propose_seria_detour`: L3 focused remedial detour (auto-rebounds on completion).
+# - `propose_seria_adjustment`: L2 proposal-only queue for skips/reorders/edits.
+PROPOSE_SERIA_DETOUR = "propose_seria_detour"
+PROPOSE_SERIA_ADJUSTMENT = "propose_seria_adjustment"
 
 _REGISTRY: dict[str, ToolSpec] = {
     LOAD_POINT_VIDEO: ToolSpec(
@@ -278,6 +283,78 @@ _REGISTRY: dict[str, ToolSpec] = {
                 },
             },
             "required": ["kind", "text"],
+        },
+    ),
+    PROPOSE_SERIA_DETOUR: ToolSpec(
+        name=PROPOSE_SERIA_DETOUR,
+        description=(
+            "当学习者在当前 Seria 单元中明确暴露反复混淆、先修缺口或卡壳时，向当前单元"
+            "临时压入 1–2 步短补救单元（L3 先做后告知，完成后自动回弹主线，用户可一键撤销）。\n"
+            "不要因一次孤立笔误或随口提问调用；只在确实需要暂停主线做针对性辨析/微练习时使用。"
+            "必须如实写清 confusionSummary（具体混淆了什么）和 reason（为何要绕路）。"
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "confusionSummary": {
+                    "type": "string",
+                    "description": "学习者遇到的具体混淆或先修缺口，例如：混淆了 كِتاب 与 كاتِب 的长短元音",
+                },
+                "reason": {
+                    "type": "string",
+                    "description": "为何需要临时插入补救单元（供界面透明度核对展示）",
+                },
+                "kpRef": {
+                    "type": "string",
+                    "description": "可选：关联的知识点标识或名称",
+                },
+            },
+            "required": ["confusionSummary", "reason"],
+        },
+    ),
+    PROPOSE_SERIA_ADJUSTMENT: ToolSpec(
+        name=PROPOSE_SERIA_ADJUSTMENT,
+        description=(
+            "向学习者提交一条 Seria 序列调整**提案（L2 待确认）**，绝不直接改写序列或动用户已固定的单元。\n"
+            "适用场景：建议跳过已掌握单元（skip_chunk）、建议调整未开始队列顺序（reorder_chunks）、"
+            "或建议微调某单元学习目标（update_objective）。\n"
+            "调用成功后必须告诉用户：这只是放进提案收件箱的建议，需要他确认才会生效。"
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["skip_chunk", "reorder_chunks", "update_objective"],
+                    "description": "调整类型",
+                },
+                "summary": {
+                    "type": "string",
+                    "description": "一句话提案标题，给学习者看",
+                },
+                "reason": {
+                    "type": "string",
+                    "description": "提出该调整的依据与理由",
+                },
+                "chunkId": {
+                    "type": "string",
+                    "description": "skip_chunk / update_objective 时必填的目标 chunkId",
+                },
+                "trackId": {
+                    "type": "string",
+                    "description": "reorder_chunks 时必填的目标 trackId",
+                },
+                "orderedIds": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "reorder_chunks 时必填的未开始 chunkId 新顺序",
+                },
+                "newObjective": {
+                    "type": "string",
+                    "description": "update_objective 时必填的新目标描述",
+                },
+            },
+            "required": ["action", "summary", "reason"],
         },
     ),
 }

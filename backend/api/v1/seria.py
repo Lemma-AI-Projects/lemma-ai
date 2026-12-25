@@ -24,8 +24,12 @@ from core.security import CurrentUser, get_current_user
 from schemas.seria import (
     SeriaActivateChunkIn,
     SeriaCheckpointChunkIn,
+    SeriaDetourIn,
+    SeriaExpandIn,
+    SeriaInitIn,
     SeriaManualPatchIn,
     SeriaPatchResultOut,
+    SeriaProposalsOut,
     SeriaResolveProposalIn,
     SeriaResolveProposalOut,
     SeriaRevisionsOut,
@@ -49,7 +53,7 @@ from seria import (
     rolling_horizon_status,
     undo_revision,
 )
-from services import project_service
+from services import project_service, seria_service
 
 router = APIRouter(prefix="/projects", tags=["seria"])
 
@@ -349,6 +353,127 @@ async def undo_seria_revision(
     return SeriaPatchResultOut(
         applied=result.applied,
         revision=result.new_state.revision,
+        auto_returned_chunk_id=result.auto_returned_chunk_id,
+        newly_ready_chunk_ids=result.newly_ready_chunk_ids,
+        snapshot=snap,
+    )
+
+
+@router.post(
+    "/{project_id}/seria/init",
+    response_model=SeriaPatchResultOut,
+)
+async def init_seria(
+    project_id: uuid.UUID,
+    body: SeriaInitIn,
+    current_user: CurrentUser = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> SeriaPatchResultOut:
+    """Initialize a Space's Seria (`blank` zero-LLM Meta Chunk, `conversation`, or `onboarding`)."""
+    await _owned_or_404(db, current_user, project_id)
+    try:
+        result = await seria_service.initialize_space_seria(
+            db,
+            space_id=project_id,
+            user_id=current_user.id,
+            mode=body.mode,
+            goal_summary=body.goal_summary,
+            starting_point=body.starting_point,
+            plan_notes=body.plan_notes,
+        )
+    except SeriaError as exc:
+        raise _to_http(exc) from exc
+    snap = await _build_snapshot(db, result.new_state)
+    return SeriaPatchResultOut(
+        applied=result.applied,
+        revision=result.new_state.revision,
+        auto_returned_chunk_id=result.auto_returned_chunk_id,
+        newly_ready_chunk_ids=result.newly_ready_chunk_ids,
+        snapshot=snap,
+    )
+
+
+@router.post(
+    "/{project_id}/seria/expand",
+    response_model=SeriaPatchResultOut,
+)
+async def expand_seria(
+    project_id: uuid.UUID,
+    body: SeriaExpandIn | None = None,
+    current_user: CurrentUser = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> SeriaPatchResultOut:
+    """Lazily expand the next (or specified) unexpanded far-horizon milestone."""
+    await _owned_or_404(db, current_user, project_id)
+    milestone_id = body.milestone_id if body is not None else None
+    try:
+        result = await seria_service.expand_space_seria(
+            db,
+            space_id=project_id,
+            user_id=current_user.id,
+            milestone_id=milestone_id,
+            trigger_kind="manual",
+        )
+    except SeriaError as exc:
+        raise _to_http(exc) from exc
+    snap = await _build_snapshot(db, result.new_state)
+    return SeriaPatchResultOut(
+        applied=result.applied,
+        revision=result.new_state.revision,
+        auto_returned_chunk_id=result.auto_returned_chunk_id,
+        newly_ready_chunk_ids=result.newly_ready_chunk_ids,
+        snapshot=snap,
+    )
+
+
+@router.get("/{project_id}/seria/proposals", response_model=SeriaProposalsOut)
+async def get_seria_proposals(
+    project_id: uuid.UUID,
+    status_filter: str = Query("pending", alias="status"),
+    current_user: CurrentUser = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> SeriaProposalsOut:
+    """List pending (or all) L2 proposals for this Space."""
+    await _owned_or_404(db, current_user, project_id)
+    proposals = await list_proposals(
+        db,
+        space_id=project_id,
+        status=None if status_filter == "all" else status_filter,
+    )
+    return SeriaProposalsOut(space_id=project_id, proposals=proposals)
+
+
+@router.post(
+    "/{project_id}/seria/detour",
+    response_model=SeriaPatchResultOut,
+)
+async def push_seria_detour(
+    project_id: uuid.UUID,
+    body: SeriaDetourIn,
+    current_user: CurrentUser = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> SeriaPatchResultOut:
+    """Plan and push 1-2 focused remedial Detour Chunks onto the active Leaf Chunk."""
+    await _owned_or_404(db, current_user, project_id)
+    try:
+        result, prop = await seria_service.trigger_detour(
+            db,
+            space_id=project_id,
+            user_id=current_user.id,
+            confusion_summary=body.confusion_summary,
+            target_chunk_id=body.target_chunk_id,
+            kp_ref=body.kp_ref,
+            evidence_refs=body.evidence_refs,
+            thread_id=body.thread_id,
+        )
+    except SeriaError as exc:
+        raise _to_http(exc) from exc
+    snap = await _build_snapshot(db, result.new_state)
+    return SeriaPatchResultOut(
+        applied=result.applied,
+        revision=result.new_state.revision,
+        escalated_to_proposal=result.escalated_to_proposal,
+        proposal=prop,
         auto_returned_chunk_id=result.auto_returned_chunk_id,
         newly_ready_chunk_ids=result.newly_ready_chunk_ids,
         snapshot=snap,

@@ -31,15 +31,19 @@ Handlers never raise for business failures — they return structured statuses
 tool loop instead of killing the stream.
 """
 
+import logging
 import uuid
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
 
 from pydantic import BaseModel, ValidationError
+from sqlalchemy import select
 
 from ai import (
     LOAD_SKILL,
     PROPOSE_HOME_PREFERENCE,
+    PROPOSE_SERIA_ADJUSTMENT,
+    PROPOSE_SERIA_DETOUR,
     READ_CURRENT_GRAPH,
     READ_PAGE,
     RECORD_EVIDENCE,
@@ -61,16 +65,27 @@ from ai.coordinator import (
 from ai.skills import skill_body, skill_names
 from core.database import AsyncSessionLocal
 from models.doc import Page
+from models.knowledge import KnowledgeEvidence
 from schemas.desmos import Desmos3DGraphPayload, DesmosGraphPayload
+from seria import (
+    ChunkMetaUpdate,
+    ReorderChunksPatch,
+    SeriaError,
+    TransitionStatusPatch,
+    UpdateChunkMetaPatch,
+)
 from services import (
     coordinator_service,
     desmos_graph_service,
     doc_service,
     evidence_entry,
     knowledge_service,
+    seria_service,
     space_memory_service,
     user_home_service,
 )
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -163,6 +178,7 @@ def build_global_tools(
     conversation_id: uuid.UUID | None,
     project_id: uuid.UUID | None = None,
     on_memory_written: Callable[[dict], None] | None = None,
+    on_seria_event: Callable[[dict], None] | None = None,
 ) -> list[ToolBinding]:
     """The plugin ToolBindings for one turn.
 
@@ -660,6 +676,70 @@ def build_global_tools(
                 ),
             )
 
+            # Seria P2 reaction: evaluate whether the Coordinator finding +
+            # evidence streak should push an L3 remedial detour or queue an L2
+            # skip/review proposal. Never breaks `record_evidence` on error.
+            seria_outcome = None
+            try:
+                recent_verdicts = (
+                    await db.execute(
+                        select(KnowledgeEvidence.verdict)
+                        .where(
+                            KnowledgeEvidence.project_id == project_id,
+                            KnowledgeEvidence.item_id == item.id,
+                        )
+                        .order_by(KnowledgeEvidence.created_at.desc())
+                        .limit(10)
+                    )
+                ).scalars().all()
+                incorrect_streak = 0
+                for v in recent_verdicts:
+                    if v == "incorrect":
+                        incorrect_streak += 1
+                    else:
+                        break
+
+                finding_raw = (
+                    str(decision_record.decision_payload.get("finding", "NONE")).upper()
+                    if decision_record is not None and decision_record.decision_payload
+                    else "NONE"
+                )
+                if finding_raw not in (
+                    "NONE",
+                    "UNSETTLED",
+                    "NO_NEXT_STEP",
+                    "LAPSE",
+                    "STRUGGLE",
+                    "NEXT_STEP",
+                ):
+                    finding_raw = "NONE"
+
+                held_refs: list[str] = []
+                for row in items:
+                    if state.value(str(row.id)).value == "mastered":
+                        held_refs.append(str(row.id))
+                        if row.label:
+                            held_refs.append(row.label)
+
+                seria_outcome = await seria_service.react_to_learner_evidence(
+                    db,
+                    space_id=project_id,
+                    user_id=user_id,
+                    finding=finding_raw,  # type: ignore[arg-type]
+                    item_label=item.label,
+                    kp_ref=str(item.id),
+                    incorrect_streak=incorrect_streak,
+                    held_kp_refs=held_refs,
+                    evidence_refs=[f"knowledge_evidence:{evidence.id}"],
+                    conversation_id=conversation_id,
+                )
+            except Exception:  # noqa: BLE001 — side-channel reaction must not fail evidence
+                logger.warning(
+                    "seria reaction failed after record_evidence (project=%s)",
+                    project_id,
+                    exc_info=True,
+                )
+
         labels = {str(row.id): row.label for row in items}
         value = state.value(str(item.id))
         response: dict = {
@@ -698,6 +778,11 @@ def build_global_tools(
                     "如果你认为它明显不适用，说明理由，不要假装执行。"
                 ),
             }
+        if seria_outcome is not None and seria_outcome.reaction != "no_op":
+            event = seria_outcome.to_digest_event()
+            response["seria"] = event
+            if on_seria_event is not None:
+                on_seria_event(event)
         yield ToolResult(response=response)
 
     async def propose_home_preference_handler(
@@ -761,6 +846,220 @@ def build_global_tools(
             }
         )
 
+    async def propose_seria_detour_handler(
+        call: ToolCall,
+    ) -> AsyncIterator[ToolProgress | ToolResult]:
+        if project_id is None:
+            yield ToolResult(
+                response={
+                    "status": "no_space",
+                    "note": "当前对话不属于任何学习空间，没有 Seria 序列可调整。",
+                }
+            )
+            return
+        confusion = str(call.args.get("confusionSummary", "")).strip()
+        reason = str(call.args.get("reason", "")).strip()
+        kp_ref = str(call.args.get("kpRef", "")).strip() or None
+        if not confusion or not reason:
+            yield ToolResult(
+                response={
+                    "status": "invalid",
+                    "note": "confusionSummary 和 reason 均不能为空。",
+                }
+            )
+            return
+
+        ev_refs = [f"conversation:{conversation_id}"] if conversation_id else []
+        async with AsyncSessionLocal() as db:
+            try:
+                result, prop = await seria_service.trigger_detour(
+                    db,
+                    space_id=project_id,
+                    user_id=user_id,
+                    confusion_summary=f"{confusion}（原因：{reason}）",
+                    kp_ref=kp_ref,
+                    evidence_refs=ev_refs,
+                    thread_id=str(conversation_id) if conversation_id else None,
+                )
+            except SeriaError as exc:
+                yield ToolResult(
+                    response={
+                        "status": "rejected",
+                        "code": exc.code,
+                        "note": f"未能插入补救单元：{exc.message}",
+                    }
+                )
+                return
+
+        if result.applied:
+            detour_ids = [
+                c.id
+                for c in result.new_state.chunks.values()
+                if c.detour_of is not None
+                and c.created_revision == result.new_state.revision
+            ]
+            event = {
+                "kind": "detour_pushed",
+                "autonomyLevel": "L3",
+                "reason": reason,
+                "revision": result.new_state.revision,
+                "detourChunkIds": detour_ids,
+                "evidenceRefs": ev_refs,
+            }
+            if on_seria_event is not None:
+                on_seria_event(event)
+            yield ToolResult(
+                response={
+                    "status": "detour_pushed",
+                    "revision": result.new_state.revision,
+                    "detourChunkIds": detour_ids,
+                    "note": (
+                        "已临时压入补救单元（L3 先做后告知，完成后自动回弹主线，"
+                        "用户可随时一键撤销）。请自然告知用户先一起解决这个混淆点。"
+                    ),
+                }
+            )
+            return
+
+        if prop is not None:
+            event = {
+                "kind": "proposal_created",
+                "autonomyLevel": "L2",
+                "reason": reason,
+                "proposalId": str(prop.id),
+                "evidenceRefs": ev_refs,
+            }
+            if on_seria_event is not None:
+                on_seria_event(event)
+            yield ToolResult(
+                response={
+                    "status": "proposal_created",
+                    "proposalId": str(prop.id),
+                    "note": "该操作需要用户确认，已放入 L2 提案收件箱（尚未生效）。",
+                }
+            )
+            return
+
+        yield ToolResult(response={"status": "no_op", "note": "未产生变更。"})
+
+    async def propose_seria_adjustment_handler(
+        call: ToolCall,
+    ) -> AsyncIterator[ToolProgress | ToolResult]:
+        if project_id is None:
+            yield ToolResult(
+                response={
+                    "status": "no_space",
+                    "note": "当前对话不属于任何学习空间，无法提交 Seria 提案。",
+                }
+            )
+            return
+        action = str(call.args.get("action", "")).strip()
+        summary = str(call.args.get("summary", "")).strip()
+        reason = str(call.args.get("reason", "")).strip()
+        if not summary or not reason:
+            yield ToolResult(
+                response={
+                    "status": "invalid",
+                    "note": "summary 与 reason 均不能为空。",
+                }
+            )
+            return
+
+        patches = []
+        if action == "skip_chunk":
+            chunk_id = str(call.args.get("chunkId", "")).strip()
+            if not chunk_id:
+                yield ToolResult(
+                    response={"status": "invalid", "note": "skip_chunk 需要 chunkId。"}
+                )
+                return
+            patches.append(TransitionStatusPatch(chunk_id=chunk_id, to_status="skipped"))
+        elif action == "reorder_chunks":
+            track_id = str(call.args.get("trackId", "")).strip()
+            ordered_ids = call.args.get("orderedIds")
+            if not track_id or not isinstance(ordered_ids, list) or not ordered_ids:
+                yield ToolResult(
+                    response={
+                        "status": "invalid",
+                        "note": "reorder_chunks 需要 trackId 与非空 orderedIds。",
+                    }
+                )
+                return
+            patches.append(
+                ReorderChunksPatch(
+                    track_id=track_id, ordered_ids=[str(x) for x in ordered_ids]
+                )
+            )
+        elif action == "update_objective":
+            chunk_id = str(call.args.get("chunkId", "")).strip()
+            new_obj = str(call.args.get("newObjective", "")).strip()
+            if not chunk_id or not new_obj:
+                yield ToolResult(
+                    response={
+                        "status": "invalid",
+                        "note": "update_objective 需要 chunkId 与 newObjective。",
+                    }
+                )
+                return
+            patches.append(
+                UpdateChunkMetaPatch(
+                    chunk_id=chunk_id,
+                    patch_fields=ChunkMetaUpdate(objective=new_obj),
+                )
+            )
+        else:
+            yield ToolResult(
+                response={
+                    "status": "invalid",
+                    "note": "action 只能是 skip_chunk / reorder_chunks / update_objective。",
+                }
+            )
+            return
+
+        ev_refs = [f"conversation:{conversation_id}"] if conversation_id else []
+        async with AsyncSessionLocal() as db:
+            try:
+                prop, created = await seria_service.create_adjustment_proposal(
+                    db,
+                    space_id=project_id,
+                    user_id=user_id,
+                    summary=summary,
+                    reason=reason,
+                    patches=patches,
+                    evidence_refs=ev_refs,
+                    actor="global_agent",
+                )
+            except SeriaError as exc:
+                yield ToolResult(
+                    response={
+                        "status": "rejected",
+                        "code": exc.code,
+                        "note": f"提案未通过确定性校验：{exc.message}",
+                    }
+                )
+                return
+
+        event = {
+            "kind": "proposal_created",
+            "autonomyLevel": "L2",
+            "reason": reason,
+            "proposalId": str(prop.id),
+            "evidenceRefs": ev_refs,
+        }
+        if on_seria_event is not None:
+            on_seria_event(event)
+        yield ToolResult(
+            response={
+                "status": "proposal_created" if created else "already_proposed",
+                "proposalId": str(prop.id),
+                "note": (
+                    "已提交为 L2 待确认提案（尚未生效）。请如实告知用户到 Seria 提案区确认或拒绝。"
+                    if created
+                    else "相同的提案已在等待用户确认，未重复提交。"
+                ),
+            }
+        )
+
     return [
         ToolBinding(spec=tool_spec(LOAD_SKILL), handler=load_skill_handler),
         *(
@@ -779,5 +1078,14 @@ def build_global_tools(
         ToolBinding(
             spec=tool_spec(PROPOSE_HOME_PREFERENCE),
             handler=propose_home_preference_handler,
+        ),
+        # Seria P2: controlled real-time Detour (L3) & adjustment proposal (L2).
+        ToolBinding(
+            spec=tool_spec(PROPOSE_SERIA_DETOUR),
+            handler=propose_seria_detour_handler,
+        ),
+        ToolBinding(
+            spec=tool_spec(PROPOSE_SERIA_ADJUSTMENT),
+            handler=propose_seria_adjustment_handler,
         ),
     ]

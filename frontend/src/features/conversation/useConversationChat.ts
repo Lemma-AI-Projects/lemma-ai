@@ -368,6 +368,13 @@ export function useConversationChat({
           onContext: (context) => {
             if (requestIdRef.current !== requestId) return
             apply({ type: 'context', context })
+            // Seria P2-Q3: 当本轮产生 Detour 或 L2 提案时立刻刷新本空间 Seria 缓存，
+            // 让 Wandering/Focus 界面无需手动刷新即可呈现提示条与提案卡。
+            if (context.space?.id && (context.seriaEvents?.length ?? 0) > 0) {
+              void queryClient.invalidateQueries({
+                queryKey: ['seria', context.space.id],
+              })
+            }
           },
         })
         if (requestIdRef.current !== requestId) return
@@ -380,6 +387,11 @@ export function useConversationChat({
           callbacksRef.current.onRestoreDraft(lastUserTextRef.current ?? content)
         }
         invalidateConversations()
+        if (targetProjectIdRef.current) {
+          void queryClient.invalidateQueries({
+            queryKey: ['seria', targetProjectIdRef.current],
+          })
+        }
       } catch (error) {
         if (requestIdRef.current !== requestId || isAbortError(error)) return
         if (error instanceof ChatStreamError && error.code === 'invalid_token') {

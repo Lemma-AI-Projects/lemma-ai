@@ -117,6 +117,62 @@ export function ConversationAgentContext({
             )}
           </div>
 
+          {/* Seria P2 透明度核对：本轮开场读到的序列状态 vs 本轮中新产生的 Detour/提案 */}
+          {(context.seria?.initialized || (context.seriaEvents?.length ?? 0) > 0) && (
+            <div data-slot="agent-context-seria">
+              <p className="text-muted-foreground">
+                Seria
+                {context.seria?.initialized ? `（rev ${context.seria.revision}）` : ''}
+              </p>
+              {context.seria?.initialized && (
+                <ul className="mt-0.5 space-y-0.5 pl-3">
+                  {context.seria.activeChunk ? (
+                    <li>
+                      当前单元：
+                      <span className="text-foreground">
+                        {context.seria.activeChunk.title}
+                      </span>
+                      {context.seria.activeChunk.hasCheckpoint && (
+                        <span className="text-muted-foreground"> · 已带断点</span>
+                      )}
+                    </li>
+                  ) : (
+                    <li className="text-muted-foreground">本轮开始时无进行中单元</li>
+                  )}
+                  {(context.seria.detourStack?.length ?? 0) > 0 && (
+                    <li className="text-amber-700 dark:text-amber-300">
+                      绕路栈：{context.seria.detourStack?.join(' → ')}
+                    </li>
+                  )}
+                </ul>
+              )}
+              {(context.seriaEvents?.length ?? 0) > 0 && (
+                <ul className="mt-1 space-y-0.5 pl-3" data-slot="agent-context-seria-events">
+                  {context.seriaEvents?.map((ev, index) => (
+                    <li
+                      key={`${ev.kind}-${ev.revision ?? ev.proposalId ?? index}`}
+                      className="text-amber-700 dark:text-amber-300"
+                    >
+                      本轮变更 [{ev.autonomyLevel} ·{' '}
+                      {ev.kind === 'detour_pushed'
+                        ? '已插入补救单元'
+                        : ev.kind === 'proposal_created'
+                          ? '已提交待确认提案'
+                          : ev.kind}
+                      ]：{ev.reason}
+                      {(ev.evidenceRefs?.length ?? 0) > 0 && (
+                        <span className="text-muted-foreground">
+                          {' '}
+                          （依据：{ev.evidenceRefs?.join(', ')}）
+                        </span>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
+
           <p className="text-muted-foreground">
             prompt {context.promptChars} 字
             {excerpted.length > 0 && `（其中摘录 ${context.excerptChars} 字）`} · Action:{' '}

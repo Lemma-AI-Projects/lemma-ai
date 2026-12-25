@@ -27,6 +27,7 @@ from ai.free_course.types import (
 )
 from ai.errors import UnsupportedCapabilityError
 from ai.goal_extract import GoalDraft
+from ai.seria.types import SeriaDetourPlan, SeriaExpandPlan, SeriaInitPlan
 from ai.types import AIUseCase
 from ai.user_profile import BackgroundDraft
 
@@ -107,6 +108,12 @@ user_profile_extract_agent = _build_structured_agent(BackgroundDraft)
 # same reason as the profile call — the caller needs fields, not prose.
 space_goal_extract_agent = _build_structured_agent(GoalDraft)
 
+# Seria P1/P2: Rolling Horizon & real-time Detour planners. Output is validated
+# through the pure deterministic seria kernel (Zero-Trust) before Postgres write.
+seria_init_agent = _build_structured_agent(SeriaInitPlan)
+seria_expand_agent = _build_structured_agent(SeriaExpandPlan)
+seria_detour_agent = _build_structured_agent(SeriaDetourPlan)
+
 _STRUCTURED_AGENTS: dict[AIUseCase, Agent[LemmaDeps, Any]] = {
     AIUseCase.COURSE_INTAKE: course_intake_agent,
     AIUseCase.TOPIC_SEARCH: topic_search_agent,
@@ -121,6 +128,9 @@ _STRUCTURED_AGENTS: dict[AIUseCase, Agent[LemmaDeps, Any]] = {
     AIUseCase.FREE_COURSE_SESSION_TURN: free_course_session_turn_agent,
     AIUseCase.USER_PROFILE_EXTRACT: user_profile_extract_agent,
     AIUseCase.SPACE_GOAL_EXTRACT: space_goal_extract_agent,
+    AIUseCase.SERIA_INIT: seria_init_agent,
+    AIUseCase.SERIA_EXPAND: seria_expand_agent,
+    AIUseCase.SERIA_DETOUR: seria_detour_agent,
 }
 
 

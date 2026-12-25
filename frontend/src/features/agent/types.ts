@@ -35,6 +35,32 @@ export interface AgentContextMemory {
   fromConversation: string | null
 }
 
+export interface AgentContextSeria {
+  initialized: boolean
+  revision: number
+  activeChunk?: {
+    id: string
+    title: string
+    hasCheckpoint: boolean
+  } | null
+  pausedCount?: number
+  detourStack?: string[]
+  readyFrontier?: { id: string; title: string; status: string }[]
+  needsExpansion?: boolean
+  truncated?: boolean
+}
+
+export interface AgentContextSeriaEvent {
+  kind: 'detour_pushed' | 'proposal_created' | 'no_op' | string
+  autonomyLevel: 'L0' | 'L2' | 'L3' | string
+  reason: string
+  revision?: number | null
+  targetChunkId?: string | null
+  detourChunkIds?: string[]
+  proposalId?: string | null
+  evidenceRefs?: string[]
+}
+
 export interface AgentContextDigest {
   space: { id: string; name: string }
   sources: AgentContextSource[]
@@ -52,6 +78,10 @@ export interface AgentContextDigest {
    * merging the two lists would claim the model saw what it had just produced.
    */
   memoriesWritten: { id: string; text: string; created: boolean }[]
+  /** Seria slice handed into the prompt at the start of this turn (P1/P2). */
+  seria?: AgentContextSeria
+  /** Seria reactions/proposals produced DURING this turn (disjoint from `seria`). */
+  seriaEvents?: AgentContextSeriaEvent[]
   /** How many earlier messages of THIS conversation were replayed. */
   historyMessages: number
   promptChars: number

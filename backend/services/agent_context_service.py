@@ -50,6 +50,8 @@ from ai.prompts.user_home import render_preference_stack, render_user_home
 from models.ai_conversation import AiConversation, AiMessage
 from models.doc import Block, Page
 from models.project import Project
+from seria import load_state as load_seria_state
+from seria import render_seria_slice
 from services import (
     board_context_service,
     knowledge_service,
@@ -117,6 +119,10 @@ class AgentContext:
     board_selection_block: str = ""
     #: digest 里的计数（包数 / 项数）。文本只在 `promptBlock` 里 —— 面板要的是"带了几个"。
     board_selection: dict = field(default_factory=dict)
+    #: Seria P1：当前激活/暂停的学习单元、断点与 Ready Frontier 紧凑切片。
+    #: 未初始化（rev 0）时为空串，不占位。
+    seria_block: str = ""
+    seria_summary: dict = field(default_factory=dict)
     prompt_block: str = ""
 
     @property
@@ -186,6 +192,11 @@ class AgentContext:
             # promptBlock 里）。`included` 为 false 且两个计数都是 0 ⇒ 这一轮没有投送；
             # 有投送就会 >0，所以"没投送"与"投送了但读不出"在面板上分得开。
             "boardSelection": self.board_selection,
+            "seria": self.seria_summary,
+            # Filled at the END of the turn (same disjoint contract as
+            # `memoriesWritten`: events created DURING this turn cannot have
+            # been in the frozen start-of-turn prompt).
+            "seriaEvents": [],
             "promptChars": self.prompt_chars,
             "excerptChars": self.excerpt_chars,
             "action": action,
@@ -502,6 +513,13 @@ async def build_agent_context(
         db, user_id=user_id, project_id=project_id
     )
 
+    # Seria P1: inject compact active Chunk + resume checkpoint + Ready Frontier
+    # so Global Agent resumes seamlessly across page reloads and Thread switches.
+    seria_state = await load_seria_state(
+        db, space_id=project_id, user_id=user_id
+    )
+    seria_block, seria_summary = render_seria_slice(seria_state)
+
     # Mala：他在画板上选给他的那几样。这一步会**拒绝**（取不到、猜错空间），
     # 而不是给一段空话 —— 用户以为带上了、实际没带上，是最糟的一种失败。
     bundles = await board_context_service.load_for_turn(
@@ -538,6 +556,7 @@ async def build_agent_context(
             home_block,
             space_block,
             learner_block,
+            seria_block,
             preference_block,
             # Mala 的材料放在最后：它是这一轮**最新**的输入，离用户的话最近。
             selection_block,
@@ -568,6 +587,8 @@ async def build_agent_context(
             "bundleCount": len(bundles),
             "itemCount": sum(len(bundle.items or []) for bundle in bundles),
         },
+        seria_block=seria_block,
+        seria_summary=seria_summary,
         prompt_block=prompt_block,
     )
 
@@ -577,6 +598,7 @@ def summarise_digest(
     *,
     action: str,
     memories_written: list[dict] | None = None,
+    seria_events: list[dict] | None = None,
     method: dict | None = None,
 ) -> dict:
     """Re-stamp the things only the END of a turn can know.
@@ -595,5 +617,6 @@ def summarise_digest(
         **digest,
         "action": action,
         "memoriesWritten": list(memories_written or []),
+        "seriaEvents": list(seria_events or []),
         "method": method,
     }

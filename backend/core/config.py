@@ -92,6 +92,21 @@ _DEFAULT_AI_ROUTES_JSON = (
     ' "model": "gemini-2.5-flash", "priority": 0, "timeout_s": 60},'
     ' {"platform": "openrouter", "adapter": "openrouter",'
     ' "model": "google/gemini-2.5-flash", "priority": 1, "timeout_s": 60}'
+'], "seria_init": ['
+    '{"platform": "aihubmix", "adapter": "openai_compatible",'
+    ' "model": "gemini-2.5-flash", "priority": 0, "timeout_s": 60},'
+    ' {"platform": "openrouter", "adapter": "openrouter",'
+    ' "model": "google/gemini-2.5-flash", "priority": 1, "timeout_s": 60}'
+'], "seria_expand": ['
+    '{"platform": "aihubmix", "adapter": "openai_compatible",'
+    ' "model": "gemini-2.5-flash", "priority": 0, "timeout_s": 60},'
+    ' {"platform": "openrouter", "adapter": "openrouter",'
+    ' "model": "google/gemini-2.5-flash", "priority": 1, "timeout_s": 60}'
+'], "seria_detour": ['
+    '{"platform": "aihubmix", "adapter": "openai_compatible",'
+    ' "model": "gemini-2.5-flash", "priority": 0, "timeout_s": 30},'
+    ' {"platform": "openrouter", "adapter": "openrouter",'
+    ' "model": "google/gemini-2.5-flash", "priority": 1, "timeout_s": 30}'
     "]}"
 )
 

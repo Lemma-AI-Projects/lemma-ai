@@ -280,6 +280,10 @@ async def stream_turn(context: TurnContext) -> AsyncIterator[AIChunk]:
     # `_load_agent_context`) — the two lists are disjoint by construction, and
     # reporting them together would claim the model saw something it did not.
     memories_written: list[dict] = []
+    # Seria P2 events produced DURING this turn (L3 detours / L2 proposals),
+    # collected via callback so start-of-turn `seria` and turn-produced
+    # `seriaEvents` remain strictly disjoint.
+    seria_events: list[dict] = []
     # Captured ONCE, before the model runs: the prompt and the recorded digest
     # must describe the same moment, otherwise the panel would explain this
     # answer with a space that has changed since.
@@ -302,6 +306,7 @@ async def stream_turn(context: TurnContext) -> AsyncIterator[AIChunk]:
             agent_context.digest(),
             action=_action_of(tool_ref),
             memories_written=memories_written,
+            seria_events=seria_events,
             method=method_service.method_digest(directive),
         )
 
@@ -337,6 +342,7 @@ async def stream_turn(context: TurnContext) -> AsyncIterator[AIChunk]:
         ),
         project_id=context.project_id,
         on_memory_written=memories_written.append,
+        on_seria_event=seria_events.append,
     )
     chunk_stream = ai_client.stream_chat(
         AIUseCase.TEXT_CHAT,

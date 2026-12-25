@@ -99,3 +99,33 @@ class SeriaUndoIn(_CamelModel):
 class SeriaRevisionsOut(_CamelModel):
     space_id: uuid.UUID
     revisions: list[RevisionRecord]
+
+
+class SeriaInitIn(_CamelModel):
+    """Initialize a Space's Seria via one of the 3 paths (blank / conversation / onboarding)."""
+
+    mode: Literal["blank", "conversation", "onboarding"] = "blank"
+    goal_summary: str | None = None
+    starting_point: str | None = None
+    plan_notes: str | None = None
+
+
+class SeriaExpandIn(_CamelModel):
+    """Lazily expand the next (or specified) unexpanded far-horizon milestone."""
+
+    milestone_id: str | None = None
+
+
+class SeriaDetourIn(_CamelModel):
+    """Explicitly trigger a focused 1-2 step remedial Detour onto the active Chunk."""
+
+    confusion_summary: str = Field(min_length=1)
+    target_chunk_id: str | None = None
+    kp_ref: str | None = None
+    evidence_refs: list[str] = Field(default_factory=list)
+    thread_id: str | None = None
+
+
+class SeriaProposalsOut(_CamelModel):
+    space_id: uuid.UUID
+    proposals: list[ProposalRecord]

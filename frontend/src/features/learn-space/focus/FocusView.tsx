@@ -26,6 +26,25 @@ import {
   useMethodStatusQuery,
   type MethodStatus,
 } from '@/features/learn-space/method/methodApi'
+import { SeriaActiveBar } from '@/features/learn-space/seria/SeriaActiveBar'
+import { SeriaDetourBanner } from '@/features/learn-space/seria/SeriaDetourBanner'
+import { SeriaWanderingLauncher } from '@/features/learn-space/seria/SeriaWanderingLauncher'
+import {
+  useActivateChunkMutation,
+  useCheckpointChunkMutation,
+  useExpandSeriaMutation,
+  useInitSeriaMutation,
+  useResolveProposalMutation,
+  useSeriaPatchesMutation,
+  useSeriaQuery,
+  useUndoRevisionMutation,
+} from '@/features/learn-space/seria/seriaApi'
+import {
+  buildExitCheckpoint,
+  findActiveChunk,
+  parseSurfacePageId,
+} from '@/features/learn-space/seria/seriaOps'
+import type { SeriaChunk, SeriaInitInput } from '@/features/learn-space/seria/types'
 import { cn } from '@/lib/utils'
 
 import { AnnotationInput } from './AnnotationInput'
@@ -144,6 +163,8 @@ export function FocusView({ preview }: { preview?: FocusPreviewData }) {
 function FocusSession({ spaceId, pageId }: { spaceId?: string; pageId?: string }) {
   const pagesQuery = useProjectPagesQuery(spaceId)
   const [frozenIds, setFrozenIds] = useState<string[] | null>(null)
+  // 对话线程提升到会话外壳：切资料或按 Seria 断点恢复文档页时，右侧线程不断裂。
+  const [conversationId, setConversationId] = useState<string | null>(null)
 
   const serverPages = pagesQuery.data
   // 第一次拿到列表就把次序抄下来，之后不再改。抄的是**次序**不是快照 —— 新建的
@@ -185,6 +206,8 @@ function FocusSession({ spaceId, pageId }: { spaceId?: string; pageId?: string }
       notePageId={notePageId}
       isPagesLoading={pagesQuery.isPending}
       pageMeta={pageMeta}
+      conversationId={conversationId}
+      onConversationChange={setConversationId}
     />
   )
 }
@@ -197,6 +220,8 @@ function FocusDocument({
   isPagesLoading: sessionPagesLoading = false,
   pageMeta: sessionPageMeta,
   notePageId,
+  conversationId: sessionConversationId,
+  onConversationChange: onSessionConversationChange,
 }: {
   spaceId?: string
   pageId?: string
@@ -208,6 +233,8 @@ function FocusDocument({
   pageMeta?: FocusPageMeta
   /** 「这份资料的笔记」子页；还没有就是 null（第一次记的时候才建）。 */
   notePageId?: string | null
+  conversationId?: string | null
+  onConversationChange?: (next: string | null) => void
 }) {
   const navigate = useNavigate()
 
@@ -520,7 +547,37 @@ function FocusDocument({
    * ⚠️ 语言场景里这一条尤其明显：读一段对话、说一句话，不需要知道"我在第几节"。
    */
   const [isRailOpen, setRailOpen] = useState(false)
-  const [conversationId, setConversationId] = useState<string | null>(null)
+  const [localConversationId, setLocalConversationId] = useState<string | null>(null)
+  const conversationId = onSessionConversationChange
+    ? (sessionConversationId ?? null)
+    : localConversationId
+  const setConversationId = onSessionConversationChange ?? setLocalConversationId
+
+  // Seria P1：漫游/聚焦模式接入序列前沿、断点保存恢复、拖拽调序与 Pin 锁定。
+  const seriaEnabled = !preview && Boolean(spaceId)
+  const seriaQuery = useSeriaQuery(seriaEnabled ? spaceId : undefined)
+  const initSeria = useInitSeriaMutation(spaceId ?? '')
+  const expandSeria = useExpandSeriaMutation(spaceId ?? '')
+  const activateSeriaChunk = useActivateChunkMutation(spaceId ?? '')
+  const checkpointSeriaChunk = useCheckpointChunkMutation(spaceId ?? '')
+  const seriaPatches = useSeriaPatchesMutation(spaceId ?? '')
+  const resolveSeriaProposal = useResolveProposalMutation(spaceId ?? '')
+  const undoSeriaRevision = useUndoRevisionMutation(spaceId ?? '')
+  const [seriaError, setSeriaError] = useState<string | null>(null)
+  const [seriaNotice, setSeriaNotice] = useState<string | null>(null)
+  const activeSeriaChunk = seriaEnabled ? findActiveChunk(seriaQuery.data) : null
+  const detourReturnTarget =
+    activeSeriaChunk?.detour_of && seriaQuery.data
+      ? (seriaQuery.data.chunks.find((c) => c.id === activeSeriaChunk.detour_of) ?? null)
+      : null
+  const isSeriaBusy =
+    initSeria.isPending ||
+    expandSeria.isPending ||
+    activateSeriaChunk.isPending ||
+    checkpointSeriaChunk.isPending ||
+    seriaPatches.isPending ||
+    resolveSeriaProposal.isPending ||
+    undoSeriaRevision.isPending
 
   const scrollRef = useRef<HTMLDivElement>(null)
   const draftRef = useRef(draft)
@@ -823,6 +880,231 @@ function FocusDocument({
 
   const title = preview?.title ?? page?.title ?? (blocksQuery.isPending ? '读取中…' : '这块板')
 
+  const handleInitSeria = useCallback(
+    (input: SeriaInitInput) => {
+      if (!seriaEnabled) return
+      setSeriaError(null)
+      initSeria.mutate(input, {
+        onError: () => setSeriaError('初始化序列失败，请稍后重试'),
+      })
+    },
+    [initSeria, seriaEnabled]
+  )
+
+  const handleActivateSeriaChunk = useCallback(
+    async (chunk: SeriaChunk) => {
+      if (!seriaEnabled || !spaceId || !seriaQuery.data) return
+      setSeriaError(null)
+      // 优先恢复断点里的对话线程，保证回归零上下文丢失。
+      const resumeThread = chunk.checkpoint?.thread_id ?? conversationId
+      if (chunk.checkpoint?.thread_id) {
+        setConversationId(chunk.checkpoint.thread_id)
+      }
+      try {
+        if (chunk.status !== 'active') {
+          await activateSeriaChunk.mutateAsync({
+            chunkId: chunk.id,
+            expectedRevision: seriaQuery.data.revision,
+            threadId: resumeThread,
+          })
+        }
+        const savedPageId = parseSurfacePageId(chunk.checkpoint?.surface_state_ref)
+        const targetPage = savedPageId
+          ? materials.find((m) => m.id === savedPageId)?.id
+          : undefined
+        if (targetPage && targetPage !== pageId) {
+          navigate(`/learn-spaces/${spaceId}/docs/${targetPage}`)
+        }
+      } catch {
+        setSeriaError('无法激活该学习单元（可能存在未完成先修或版本冲突）')
+      }
+    },
+    [
+      activateSeriaChunk,
+      conversationId,
+      materials,
+      navigate,
+      pageId,
+      seriaEnabled,
+      seriaQuery.data,
+      setConversationId,
+      spaceId,
+    ]
+  )
+
+  const handleSaveSeriaCheckpoint = useCallback(
+    async (summary: string, pause: boolean) => {
+      if (!seriaEnabled || !activeSeriaChunk || !seriaQuery.data) return
+      setSeriaError(null)
+      const checkpoint = buildExitCheckpoint({
+        threadId: conversationId,
+        pageId,
+        stepIndex: currentIndex >= 0 ? currentIndex : 0,
+        summary,
+      })
+      try {
+        await checkpointSeriaChunk.mutateAsync({
+          chunkId: activeSeriaChunk.id,
+          expectedRevision: seriaQuery.data.revision,
+          checkpoint,
+          pause,
+        })
+      } catch {
+        setSeriaError('保存断点失败，请刷新后重试')
+      }
+    },
+    [
+      activeSeriaChunk,
+      checkpointSeriaChunk,
+      conversationId,
+      currentIndex,
+      pageId,
+      seriaEnabled,
+      seriaQuery.data,
+    ]
+  )
+
+  const handleCompleteSeriaChunk = useCallback(
+    (chunk: SeriaChunk) => {
+      if (!seriaEnabled || !seriaQuery.data) return
+      setSeriaError(null)
+      setSeriaNotice(null)
+      seriaPatches.mutate(
+        {
+          expectedRevision: seriaQuery.data.revision,
+          triggerKind: 'transition',
+          reason: `完成单元 ${chunk.title}`,
+          patches: [
+            { op: 'transition_status', chunk_id: chunk.id, to_status: 'completed' },
+          ],
+        },
+        {
+          onSuccess: (res) => {
+            if (res.autoReturnedChunkId) {
+              const target = res.snapshot.chunks.find(
+                (c) => c.id === res.autoReturnedChunkId
+              )
+              setSeriaNotice(
+                `补救已完成，已自动回到「${target?.title ?? res.autoReturnedChunkId}」继续学习`
+              )
+            }
+          },
+          onError: () => setSeriaError('标记完成失败，请刷新后重试'),
+        }
+      )
+    },
+    [seriaEnabled, seriaPatches, seriaQuery.data]
+  )
+
+  const handleUndoSeriaDetour = useCallback(
+    (revision: number) => {
+      if (!seriaEnabled) return
+      setSeriaError(null)
+      setSeriaNotice(null)
+      undoSeriaRevision.mutate(
+        { revision, reason: '用户一键撤销 L3 补救并返回主线' },
+        {
+          onSuccess: (res) => {
+            if (res.autoReturnedChunkId) {
+              const target = res.snapshot.chunks.find(
+                (c) => c.id === res.autoReturnedChunkId
+              )
+              setSeriaNotice(
+                `已撤销本次补救，回到「${target?.title ?? res.autoReturnedChunkId}」`
+              )
+            }
+          },
+          onError: () => setSeriaError('无法撤销该次变更（可能已有节点已完成）'),
+        }
+      )
+    },
+    [seriaEnabled, undoSeriaRevision]
+  )
+
+  const handleResolveSeriaProposal = useCallback(
+    (proposalId: string, decision: 'accept' | 'reject', note?: string) => {
+      if (!seriaEnabled) return
+      setSeriaError(null)
+      resolveSeriaProposal.mutate(
+        { proposalId, decision, note },
+        {
+          onError: () => setSeriaError('处理提案失败，请刷新后重试'),
+        }
+      )
+    },
+    [resolveSeriaProposal, seriaEnabled]
+  )
+
+  const handleToggleSeriaPin = useCallback(
+    (chunk: SeriaChunk) => {
+      if (!seriaEnabled || !seriaQuery.data) return
+      setSeriaError(null)
+      seriaPatches.mutate(
+        {
+          expectedRevision: seriaQuery.data.revision,
+          reason: chunk.pinned_by_user ? '取消固定' : '用户固定单元',
+          patches: [
+            { op: 'set_pin', chunk_id: chunk.id, pinned: !chunk.pinned_by_user },
+          ],
+        },
+        {
+          onError: () => setSeriaError('切换固定状态失败'),
+        }
+      )
+    },
+    [seriaEnabled, seriaPatches, seriaQuery.data]
+  )
+
+  const handleReorderSeriaTrack = useCallback(
+    (trackId: string, orderedIds: string[]) => {
+      if (!seriaEnabled || !seriaQuery.data) return
+      setSeriaError(null)
+      seriaPatches.mutate(
+        {
+          expectedRevision: seriaQuery.data.revision,
+          reason: '用户手动调整序列顺序',
+          patches: [
+            { op: 'reorder_chunks', track_id: trackId, ordered_ids: orderedIds },
+          ],
+        },
+        {
+          onError: () => setSeriaError('调整顺序失败，请刷新后重试'),
+        }
+      )
+    },
+    [seriaEnabled, seriaPatches, seriaQuery.data]
+  )
+
+  const handleExpandSeria = useCallback(
+    (milestoneId?: string) => {
+      if (!seriaEnabled) return
+      setSeriaError(null)
+      expandSeria.mutate(milestoneId, {
+        onError: () => setSeriaError('展开下一阶段失败，请稍后重试'),
+      })
+    },
+    [expandSeria, seriaEnabled]
+  )
+
+  const handleExitFocus = useCallback(async () => {
+    if (seriaEnabled && activeSeriaChunk && seriaQuery.data) {
+      await handleSaveSeriaCheckpoint(
+        pageId ? `停在资料「${title}」` : `停在「${activeSeriaChunk.title}」`,
+        true
+      )
+    }
+    navigate(spaceId ? `/learn-spaces/${spaceId}` : '/learn-spaces')
+  }, [
+    activeSeriaChunk,
+    handleSaveSeriaCheckpoint,
+    navigate,
+    pageId,
+    seriaEnabled,
+    seriaQuery.data,
+    spaceId,
+    title,
+  ])
+
   return (
     <div className="flex h-screen w-screen flex-col overflow-hidden bg-zinc-100 p-2 text-zinc-950 dark:bg-zinc-950 dark:text-zinc-100">
       <div className="flex h-full w-full flex-col overflow-hidden rounded-2xl bg-white dark:bg-background">
@@ -831,7 +1113,7 @@ function FocusDocument({
           isNameLoading={!preview && projectQuery.isPending}
           goalLine={direction}
           methodStatus={methodBar}
-          onExit={() => (spaceId ? navigate(`/learn-spaces/${spaceId}`) : navigate('/learn-spaces'))}
+          onExit={() => void handleExitFocus()}
           malaDisabledReason={malaDisabledReason}
           malaCount={selectedKeys.size}
           onMalaClick={() => void handleMalaClick()}
@@ -852,6 +1134,39 @@ function FocusDocument({
           railOpen={isRailOpen}
           onToggleRail={() => setRailOpen((open) => !open)}
         />
+
+        {activeSeriaChunk && (
+          <SeriaActiveBar
+            chunk={activeSeriaChunk}
+            isBusy={isSeriaBusy}
+            onSaveCheckpoint={(summary, pause) =>
+              void handleSaveSeriaCheckpoint(summary, pause)
+            }
+            onComplete={() => handleCompleteSeriaChunk(activeSeriaChunk)}
+          />
+        )}
+
+        {activeSeriaChunk && activeSeriaChunk.detour_of && (
+          <SeriaDetourBanner
+            detourChunk={activeSeriaChunk}
+            returnTargetChunk={detourReturnTarget}
+            isBusy={isSeriaBusy}
+            onUndoDetour={handleUndoSeriaDetour}
+          />
+        )}
+
+        {seriaNotice && (
+          <div className="flex shrink-0 items-center justify-between border-b border-emerald-200 bg-emerald-50 px-3 py-1 text-[12px] text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950 dark:text-emerald-200">
+            <span>{seriaNotice}</span>
+            <button
+              type="button"
+              onClick={() => setSeriaNotice(null)}
+              className="ml-2 text-[11px] underline opacity-75 hover:opacity-100"
+            >
+              知道了
+            </button>
+          </div>
+        )}
 
         {materialNote && (
           <p className="shrink-0 border-b border-amber-200 bg-amber-50 px-3 py-1 text-[12px] text-amber-800 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-200">
@@ -890,6 +1205,23 @@ function FocusDocument({
                   isPagesLoading={pagesLoading}
                   spaceId={spaceId ?? ''}
                   onOpenPage={(id) => navigate(`/learn-spaces/${spaceId}/docs/${id}`)}
+                  seriaSlot={
+                    seriaEnabled ? (
+                      <SeriaWanderingLauncher
+                        snapshot={seriaQuery.data}
+                        isLoading={seriaQuery.isPending}
+                        isBusy={isSeriaBusy}
+                        errorText={seriaError}
+                        onInit={handleInitSeria}
+                        onActivateChunk={(chunk) => void handleActivateSeriaChunk(chunk)}
+                        onCompleteChunk={handleCompleteSeriaChunk}
+                        onTogglePin={handleToggleSeriaPin}
+                        onReorderTrack={handleReorderSeriaTrack}
+                        onExpandMilestone={handleExpandSeria}
+                        onResolveProposal={handleResolveSeriaProposal}
+                      />
+                    ) : undefined
+                  }
                 />
               ) : (
               <div
@@ -1124,48 +1456,59 @@ export function FocusEmptyState({
   isPagesLoading,
   onOpenPage,
   spaceId,
+  seriaSlot,
 }: {
   pages: { id: string; title: string }[]
   isPagesLoading?: boolean
   onOpenPage: (pageId: string) => void
   spaceId: string
+  seriaSlot?: React.ReactNode
 }) {
   return (
-    <div className="mx-auto max-w-md pt-24 text-center">
-      <h2 className="text-sm font-medium">还没有打开任何资料</h2>
-      <p className="mt-2 text-xs text-zinc-500">聚焦是空的 —— 这里从不假装有内容</p>
-
-      {isPagesLoading ? (
-        <div className="mt-6 flex justify-center">
-          <Loader2 className="size-4 animate-spin text-zinc-300" />
-        </div>
-      ) : pages.length > 0 ? (
-        <ul className="mt-6 space-y-1 text-left">
-          {pages.slice(0, 8).map((page) => (
-            <li key={page.id}>
-              <button
-                type="button"
-                onClick={() => onOpenPage(page.id)}
-                className="block w-full truncate rounded border border-zinc-200 px-3 py-2 text-left text-[13px] transition-colors hover:bg-zinc-50 dark:border-zinc-800 dark:hover:bg-zinc-900"
-              >
-                {page.title || '未命名'}
-              </button>
-            </li>
-          ))}
-        </ul>
+    <div className="mx-auto max-w-2xl px-6 py-10 text-center">
+      {seriaSlot ? (
+        <div className="mb-8">{seriaSlot}</div>
       ) : (
-        <p className="mt-6 text-[13px] text-zinc-500">
-          这个空间还没有资料 —— 先去放一份进来。
-        </p>
+        <>
+          <h2 className="text-sm font-medium">还没有打开任何资料</h2>
+          <p className="mt-2 text-xs text-zinc-500">聚焦是空的 —— 这里从不假装有内容</p>
+        </>
       )}
 
-      <Link
-        to={`/learn-spaces/${spaceId}`}
-        className="mt-6 inline-flex items-center gap-1.5 rounded-full border border-zinc-200 px-3 py-1.5 text-xs text-zinc-700 transition-colors hover:bg-zinc-50 dark:border-zinc-700 dark:text-zinc-200"
-      >
-        <Grid3x3 className="size-3.5" />
-        去网格挑一份
-      </Link>
+      <div className="mx-auto max-w-md border-t border-zinc-100 pt-6 dark:border-zinc-800">
+        <p className="text-[11px] font-medium tracking-wide text-zinc-400">空间资料</p>
+        {isPagesLoading ? (
+          <div className="mt-4 flex justify-center">
+            <Loader2 className="size-4 animate-spin text-zinc-300" />
+          </div>
+        ) : pages.length > 0 ? (
+          <ul className="mt-3 space-y-1 text-left">
+            {pages.slice(0, 8).map((page) => (
+              <li key={page.id}>
+                <button
+                  type="button"
+                  onClick={() => onOpenPage(page.id)}
+                  className="block w-full truncate rounded border border-zinc-200 px-3 py-2 text-left text-[13px] transition-colors hover:bg-zinc-50 dark:border-zinc-800 dark:hover:bg-zinc-900"
+                >
+                  {page.title || '未命名'}
+                </button>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="mt-3 text-[13px] text-zinc-500">
+            这个空间还没有资料 —— 先去放一份进来。
+          </p>
+        )}
+
+        <Link
+          to={`/learn-spaces/${spaceId}`}
+          className="mt-5 inline-flex items-center gap-1.5 rounded-full border border-zinc-200 px-3 py-1.5 text-xs text-zinc-700 transition-colors hover:bg-zinc-50 dark:border-zinc-700 dark:text-zinc-200"
+        >
+          <Grid3x3 className="size-3.5" />
+          去网格挑一份
+        </Link>
+      </div>
     </div>
   )
 }

@@ -42,8 +42,19 @@ from seria.precheck import (
     PrecheckResult,
     evaluate_offline_replan,
 )
+from seria.reactions import (
+    DEFAULT_DETOUR_COOLDOWN_MINUTES,
+    DEFAULT_STRUGGLE_STREAK_THRESHOLD,
+    CoordinatorFindingKind,
+    EvidenceReactionSignal,
+    ReactionDirective,
+    ReactionKind,
+    evaluate_evidence_reaction,
+)
+from seria.slice import DEFAULT_SERIA_SLICE_MAX_CHARS, render_seria_slice
 from seria.store import (
     commit_patches,
+    create_proposal,
     list_proposals,
     list_revisions,
     load_state,
@@ -83,6 +94,9 @@ from seria.types import (
 
 __all__ = [
     "ALLOWED_TRANSITIONS",
+    "DEFAULT_DETOUR_COOLDOWN_MINUTES",
+    "DEFAULT_SERIA_SLICE_MAX_CHARS",
+    "DEFAULT_STRUGGLE_STREAK_THRESHOLD",
     "MAX_ACTIVE_TRACKS",
     "MAX_DETOUR_DEPTH",
     "MAX_NEAR_CHURN_PER_PATCH",
@@ -96,7 +110,9 @@ __all__ = [
     "ChunkMetaUpdate",
     "ChunkNotFoundError",
     "CompletionSpec",
+    "CoordinatorFindingKind",
     "CreateTrackPatch",
+    "EvidenceReactionSignal",
     "InsertAfterPatch",
     "LearnerStateSignal",
     "PatchBatchRequest",
@@ -107,6 +123,8 @@ __all__ = [
     "ProposalRecord",
     "ProposalStateError",
     "PushDetourPatch",
+    "ReactionDirective",
+    "ReactionKind",
     "ReadyFrontierItem",
     "ReorderChunksPatch",
     "RevisionNotFoundError",
@@ -132,8 +150,10 @@ __all__ = [
     "can_transition",
     "commit_patches",
     "compute_ready_frontier",
+    "create_proposal",
     "detour_depth",
     "detour_stack",
+    "evaluate_evidence_reaction",
     "evaluate_offline_replan",
     "is_terminal",
     "list_proposals",
@@ -143,6 +163,7 @@ __all__ = [
     "prerequisites_satisfied",
     "project_for_view",
     "reconcile_readiness",
+    "render_seria_slice",
     "resolve_proposal",
     "rolling_horizon_status",
     "satisfies_prerequisite",

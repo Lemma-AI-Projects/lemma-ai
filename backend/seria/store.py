@@ -42,6 +42,7 @@ from seria.types import (
     Checkpoint,
     CompletionSpec,
     PatchBatchRequest,
+    ProposalDraft,
     ProposalRecord,
     RevisionRecord,
     SeriaChunk,
@@ -471,6 +472,51 @@ async def commit_patches(
     )
     await db.commit()
     return result, None
+
+
+async def create_proposal(
+    db: AsyncSession,
+    *,
+    space_id: uuid.UUID,
+    user_id: uuid.UUID,
+    draft: ProposalDraft,
+) -> tuple[ProposalRecord, bool]:
+    """Persist a pending L2 proposal (idempotent on identical pending patches).
+
+    Returns `(proposal_record, created)` so repeated triggers do not spam the
+    learner's proposal inbox with duplicates.
+    """
+    await _ensure_space_row(
+        db, space_id=space_id, user_id=user_id, for_update=True
+    )
+    existing_pending = (
+        await db.execute(
+            select(SeriaProposalRow)
+            .where(
+                SeriaProposalRow.space_id == space_id,
+                SeriaProposalRow.status == "pending",
+            )
+            .order_by(SeriaProposalRow.created_at.desc())
+        )
+    ).scalars().all()
+    for row in existing_pending:
+        if list(row.patches_json or []) == list(draft.patches):
+            return _row_to_proposal(row), False
+
+    prop_row = SeriaProposalRow(
+        space_id=space_id,
+        base_revision=draft.base_revision,
+        status="pending",
+        actor=draft.actor,
+        summary=draft.summary,
+        reason=draft.reason,
+        patches_json=list(draft.patches),
+        evidence_refs_json=list(draft.evidence_refs),
+    )
+    db.add(prop_row)
+    await db.commit()
+    await db.refresh(prop_row)
+    return _row_to_proposal(prop_row), True
 
 
 async def resolve_proposal(
