@@ -705,7 +705,7 @@ async def _sc_arabic_root_detour_recovery(
         recent_revisions=rec.revisions,
         now=rec.now,
         cooldown_minutes=cfg.detour_cooldown_minutes,
-        streak_threshold=cfg.struggle_streak_threshold,
+        struggle_streak_threshold=cfg.struggle_streak_threshold,
     )
     rec.check(d1.kind == "NO_OP", "isolated single error is NO_OP")
 
@@ -722,7 +722,7 @@ async def _sc_arabic_root_detour_recovery(
         recent_revisions=rec.revisions,
         now=rec.now,
         cooldown_minutes=cfg.detour_cooldown_minutes,
-        streak_threshold=cfg.struggle_streak_threshold,
+        struggle_streak_threshold=cfg.struggle_streak_threshold,
     )
     rec.check(d2.kind == "TRIGGER_DETOUR", "sustained struggle triggers L3 detour")
 
@@ -753,7 +753,7 @@ async def _sc_arabic_root_detour_recovery(
         recent_revisions=rec.revisions,
         now=rec.now,
         cooldown_minutes=cfg.detour_cooldown_minutes,
-        streak_threshold=cfg.struggle_streak_threshold,
+        struggle_streak_threshold=cfg.struggle_streak_threshold,
     )
     rec.check(d_cool.kind == "NO_OP", "same kp inside cooldown is NO_OP")
 
