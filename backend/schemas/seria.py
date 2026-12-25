@@ -1,0 +1,101 @@
+"""HTTP request/response schemas for the Seria REST API (camelCase JSON)."""
+
+from __future__ import annotations
+
+import uuid
+from datetime import datetime
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+from pydantic.alias_generators import to_camel
+
+from seria.frontier import ReadyFrontierItem, TrackHorizonStatus
+from seria.types import (
+    ActorKind,
+    AutonomyLevel,
+    Checkpoint,
+    ProposalRecord,
+    RevisionRecord,
+    SeriaChunk,
+    SeriaEdge,
+    SeriaPatch,
+    SeriaTrack,
+    TriggerKind,
+)
+
+
+class _CamelModel(BaseModel):
+    model_config = ConfigDict(
+        alias_generator=to_camel,
+        populate_by_name=True,
+    )
+
+
+class SeriaSnapshotOut(_CamelModel):
+    """Full Space Seria state returned by `GET /projects/{project_id}/seria`."""
+
+    space_id: uuid.UUID
+    revision: int
+    dirty_flags: list[str]
+    active_thread_id: str | None
+    last_planned_at: datetime | None
+    last_activity_at: datetime | None
+    tracks: list[SeriaTrack]
+    chunks: list[SeriaChunk]
+    edges: list[SeriaEdge]
+    detour_stack: list[str]
+    ready_frontier: list[ReadyFrontierItem]
+    horizon_status: list[TrackHorizonStatus]
+    pending_proposals: list[ProposalRecord]
+
+
+class SeriaActivateChunkIn(_CamelModel):
+    expected_revision: int = Field(ge=0)
+    thread_id: str | None = None
+
+
+class SeriaCheckpointChunkIn(_CamelModel):
+    expected_revision: int = Field(ge=0)
+    checkpoint: Checkpoint
+    pause: bool = True
+
+
+class SeriaManualPatchIn(_CamelModel):
+    """User-initiated manual patch submission body (actor is always pinned to 'user')."""
+
+    expected_revision: int = Field(ge=0)
+    patches: list[SeriaPatch] = Field(min_length=1)
+    reason: str = ""
+    evidence_refs: list[str] = Field(default_factory=list)
+    trigger_kind: Literal["init", "manual", "transition"] = "manual"
+
+
+class SeriaPatchResultOut(_CamelModel):
+    applied: bool
+    revision: int
+    escalated_to_proposal: bool = False
+    proposal: ProposalRecord | None = None
+    auto_returned_chunk_id: str | None = None
+    newly_ready_chunk_ids: list[str] = Field(default_factory=list)
+    snapshot: SeriaSnapshotOut
+
+
+class SeriaResolveProposalIn(_CamelModel):
+    decision: Literal["accept", "reject"]
+    note: str | None = None
+
+
+class SeriaResolveProposalOut(_CamelModel):
+    proposal: ProposalRecord
+    applied: bool
+    revision: int
+    snapshot: SeriaSnapshotOut
+
+
+class SeriaUndoIn(_CamelModel):
+    reason: str = "user_undo"
+
+
+class SeriaRevisionsOut(_CamelModel):
+    space_id: uuid.UUID
+    revisions: list[RevisionRecord]

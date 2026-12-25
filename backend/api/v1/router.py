@@ -21,6 +21,7 @@ from api.v1 import (
     qbank_admin,
     question_sets,
     scheduled_tasks,
+    seria,
     space_goals,
     speech,
     trajectory,
@@ -79,3 +80,6 @@ api_router.include_router(space_goals.router)
 # 轨迹（Trajectory）：这个空间真实发生过什么。**只读、不调模型** ——
 # 图上每一行都对应某张表里的一行；没有依据的位置留白，不补一句话。
 api_router.include_router(trajectory.router)
+# Seria（P0 纯确定性序列状态机内核）：Space 级动态学习序列与 Chunk 协议，
+# 零 LLM 依赖，所有写入走 Patch + 12 条 Zero-Trust 校验 + 乐观锁。
+api_router.include_router(seria.router)
