@@ -1,6 +1,7 @@
 import { type RouteObject, useRoutes } from 'react-router-dom'
 import { RequireAuth } from '@/features/auth/RequireAuth'
 import { FocusView } from '@/features/learn-space/focus/FocusView'
+import { LearnSpaceStudioPage } from '@/features/learn-space/studio/LearnSpaceStudioPage'
 import { AppLayout } from '@/layouts/AppLayout'
 import { PreviewShell } from './PreviewFab'
 import { PREVIEW_ROUTES } from './previewRegistry'
@@ -69,6 +70,12 @@ const routes: RouteObject[] = [
         // 所以这条路由不套 AppLayout。
         path: 'learn-spaces/:id',
         element: <LearnSpaceWorkspacePage />,
+      },
+      {
+        // 新一代 Learn Space Studio 并行灰度入口：自带作用域样式与全屏壳层，
+        // 同样不套 AppLayout。在 M4 完成全视图闭环前不影响上面的默认工作台。
+        path: 'learn-spaces/:id/studio',
+        element: <LearnSpaceStudioPage />,
       },
       {
         // 聚焦模式（单份资料）：全屏、不套 AppLayout。它就是原来那条"只读预览"
