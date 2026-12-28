@@ -1,5 +1,7 @@
 import { create } from 'zustand'
 
+import type { AgentTone, LearnSpaceView, ThemeMode, VisualScheme } from './types'
+
 /**
  * Learn Space Studio 壳层 UI 状态。
  *
@@ -8,13 +10,13 @@ import { create } from 'zustand'
  * localStorage 伪持久化。主题也只挂在 Studio 根容器上，不触碰
  * `document.documentElement`。
  */
-export type StudioTheme = 'light' | 'dark'
+export type StudioTheme = ThemeMode
 
-export type StudioView = 'grid' | 'canvas' | 'wandering' | 'notes' | 'agent'
+export type StudioView = LearnSpaceView
 
 export type StudioGridOrientation = 'goal' | 'explore' | 'reflect' | 'files'
 
-export type StudioAgentTone = 'poetic' | 'precise' | 'socratic'
+export type StudioAgentTone = AgentTone
 
 const STUDIO_THEME_STORAGE_KEY = 'learn_space_studio_theme'
 
@@ -43,6 +45,7 @@ export interface StudioShellState {
   commandPaletteOpen: boolean
   selectedArtifactId: string | null
   agentTone: StudioAgentTone
+  scheme: VisualScheme
   leftRailCollapsed: boolean
 
   setTheme: (theme: StudioTheme) => void
@@ -55,6 +58,7 @@ export interface StudioShellState {
   toggleCommandPalette: () => void
   setSelectedArtifactId: (artifactId: string | null) => void
   setAgentTone: (tone: StudioAgentTone) => void
+  setScheme: (scheme: VisualScheme) => void
   setLeftRailCollapsed: (collapsed: boolean) => void
   resetStudioShell: () => void
 }
@@ -67,6 +71,7 @@ const initialShellState = {
   commandPaletteOpen: false,
   selectedArtifactId: null as string | null,
   agentTone: 'poetic' as StudioAgentTone,
+  scheme: 'gouache' as VisualScheme,
   leftRailCollapsed: false,
 }
 
@@ -92,6 +97,7 @@ export const useStudioShellStore = create<StudioShellState>((set, get) => ({
     set((state) => ({ commandPaletteOpen: !state.commandPaletteOpen })),
   setSelectedArtifactId: (selectedArtifactId) => set({ selectedArtifactId }),
   setAgentTone: (agentTone) => set({ agentTone }),
+  setScheme: (scheme) => set({ scheme }),
   setLeftRailCollapsed: (leftRailCollapsed) => set({ leftRailCollapsed }),
   resetStudioShell: () =>
     set((state) => ({
@@ -101,6 +107,7 @@ export const useStudioShellStore = create<StudioShellState>((set, get) => ({
       commandPaletteOpen: initialShellState.commandPaletteOpen,
       selectedArtifactId: initialShellState.selectedArtifactId,
       agentTone: initialShellState.agentTone,
+      scheme: initialShellState.scheme,
       leftRailCollapsed: initialShellState.leftRailCollapsed,
       // 主题是用户偏好，reset 时保留
       theme: state.theme,
